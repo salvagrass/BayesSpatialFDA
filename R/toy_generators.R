@@ -97,19 +97,30 @@ generate_toy_data <- function(
 #' Generate Synthetic Spatial Data with Matern Smoothness nu (misspecified smoothness)
 #'
 #' Same data-generating process as [generate_toy_data()], except that the yearly
-#' latent fields are drawn from a dense anisotropic Matern covariance with
-#' smoothness `nu` instead of the SPDE precision (which fixes `nu = 1`).
+#' latent fields are drawn from a dense Matern covariance with smoothness `nu`
+#' instead of the SPDE precision (which fixes `nu = 1`).
 #'
-#' The correlation range `sqrt(8) / kappa` and the anisotropy `H_v` keep the same
-#' meaning as in the SPDE model:
-#' * the Matern correlation is evaluated in the metric `d(h) = sqrt(h' H_v^-1 h)`,
-#'   which is the geometry induced by the operator `kappa^2 - div(H_v grad)`;
-#' * the inverse range is rescaled to `kappa_nu = sqrt(nu) * kappa`, so that
-#'   `sqrt(8 * nu) / kappa_nu = sqrt(8) / kappa` for every `nu`.
+#' The correlation range `sqrt(8) / kappa` keeps the same meaning as in the SPDE
+#' model: the inverse range is rescaled to `kappa_nu = sqrt(nu) * kappa`, so that
+#' `sqrt(8 * nu) / kappa_nu = sqrt(8) / kappa` for every `nu`.
+#'
+#' Distance between vertices:
+#' * planar mesh: the Matern correlation is evaluated in the metric
+#'   `d(h) = sqrt(h' H_v^-1 h)`, the geometry induced by the operator
+#'   `kappa^2 - div(H_v grad)`, so the anisotropy `H_v` has the same meaning as
+#'   in the SPDE model;
+#' * sphere mesh: chordal (straight-line) distance between the 3D vertex
+#'   coordinates. A Matern covariance of the chordal distance is valid on the
+#'   sphere for every `nu`. On the sphere the anisotropy
+#'   of the model is defined in the local East-North frame and cannot be
+#'   written through a single distance, so the field is isotropic and
+#'   `v1 = v2 = 0` is required. The chordal and great-circle distances agree
+#'   when the range is small compared with the radius.
 #'
 #' `nu = 1` gives the continuous-domain counterpart of the SPDE field (without
-#' finite element discretization and boundary effects). The covariance is dense,
-#' so keep the mesh to a few thousand vertices.
+#' finite element discretization and boundary effects on the plane, and up to
+#' the chordal approximation on the sphere). The covariance is dense, so keep
+#' the mesh to a few thousand vertices.
 #'
 #' @param mesh An `fm_mesh_2d` object representing the spatial domain.
 #' @param num_year Integer. The number of years (`M`) to simulate. Default is `10`.
@@ -118,8 +129,10 @@ generate_toy_data <- function(
 #' @param kappa Numeric scalar. Spatial scale parameter; the correlation range is
 #'   `sqrt(8) / kappa` for every `nu`. Default is `1.0`.
 #' @param sigma_beta Numeric scalar. Marginal standard deviation of the latent field. Default is `1.0`.
-#' @param v1 Numeric scalar. First component of the anisotropy vector `v`. Default is `0.0`.
-#' @param v2 Numeric scalar. Second component of the anisotropy vector `v`. Default is `0.0`.
+#' @param v1 Numeric scalar. First component of the anisotropy vector `v`
+#'   (must be `0` on the sphere). Default is `0.0`.
+#' @param v2 Numeric scalar. Second component of the anisotropy vector `v`
+#'   (must be `0` on the sphere). Default is `0.0`.
 #' @param nu Numeric scalar. Matern smoothness. Default is `0.5` (exponential covariance).
 #' @param sigma_e Numeric scalar. Standard deviation of observation noise. Default is `0.1`.
 #' @param locs Optional numeric matrix (`N_obs x 2` or `N_obs x 3`) of observation
@@ -160,13 +173,21 @@ generate_toy_data_matern <- function(
     is_precision = TRUE
   )
 
-  # 2. Dense anisotropic Matern covariance for yearly fields
-  # Since det(H_v) = 1, H_v^-1 = [H22, -H12; -H12, H11], and the squared
-  # distance in the metric of H_v^-1 is h' H_v^-1 h.
-  H <- anisotropy_from_v(v1, v2)
-  dx <- outer(mesh$loc[, 1], mesh$loc[, 1], "-")
-  dy <- outer(mesh$loc[, 2], mesh$loc[, 2], "-")
-  dist_mat <- sqrt(pmax(H$H22 * dx^2 - 2 * H$H12 * dx * dy + H$H11 * dy^2, 0))
+  # 2. Dense Matern covariance for yearly fields
+  if (fmesher::fm_manifold(mesh, "S2")) {
+    # Sphere: isotropic, chordal distance between the 3D vertex coordinates
+    if (v1 != 0 || v2 != 0) {
+      stop("Arguments error: on the sphere the Matern generator is isotropic, set v1 = v2 = 0.")
+    }
+    dist_mat <- as.matrix(stats::dist(mesh$loc))
+  } else {
+    # Plane: since det(H_v) = 1, H_v^-1 = [H22, -H12; -H12, H11], and the
+    # squared distance in the metric of H_v^-1 is h' H_v^-1 h.
+    H <- anisotropy_from_v(v1, v2)
+    dx <- outer(mesh$loc[, 1], mesh$loc[, 1], "-")
+    dy <- outer(mesh$loc[, 2], mesh$loc[, 2], "-")
+    dist_mat <- sqrt(pmax(H$H22 * dx^2 - 2 * H$H12 * dx * dy + H$H11 * dy^2, 0))
+  }
 
   scaled_d <- sqrt(nu) * kappa * dist_mat
   Sigma_beta <- sigma_beta^2 *
@@ -504,3 +525,129 @@ generate_toy_data_ar1 <- function(
     )
   ))
 }
+
+#' Generate Synthetic Spatial Data with Heteroscedastic Observation Noise (misspecified noise)
+#'
+#' Same data-generating process as [generate_toy_data()], except for the
+#' observation noise `epsilon`: the model assumes a single variance
+#' `sigma_e^2` at every location, while here the noise standard deviation can
+#' vary over the observation locations (`sigma_e` given as a vector of length
+#' `N_obs`, or as a function of the location matrix). This mimics regions with
+#' less precise data (e.g. sparse station coverage) or more small-scale
+#' variation than the mesh can represent.
+#'
+#' Control: a scalar `sigma_e` gives exactly [generate_toy_data()] (same seed,
+#' same output). The standard normal draws of the noise are the same as in the
+#' control and are only rescaled location by location, so the mean field, the
+#' latent fields and the underlying standard normal noise are the same for every
+#' choice of `sigma_e`.
+#'
+#' @param mesh An `fm_mesh_2d` object representing the spatial domain.
+#' @param num_year Integer. The number of years (`M`) to simulate. Default is `10`.
+#' @param mu_prior_mean Numeric scalar or vector. Mean of the prior for `mu`. Default is `0.0`.
+#' @param Q_mu Sparse matrix or scalar. The precision matrix for `mu`. Default is `1.0`.
+#' @param kappa Numeric scalar. SPDE spatial scale parameter. Default is `1.0`.
+#' @param sigma_beta Numeric scalar. Marginal standard deviation of the latent field. Default is `1.0`.
+#' @param v1 Numeric scalar. First component of the anisotropy vector `v`. Default is `0.0`.
+#' @param v2 Numeric scalar. Second component of the anisotropy vector `v`. Default is `0.0`.
+#' @param sigma_e Standard deviation of the observation noise: a numeric scalar,
+#'   a numeric vector of length `N_obs` (one value per observation location), or
+#'   a function taking the matrix of observation coordinates (`locs`, or
+#'   `mesh$loc` when `locs` is `NULL`) and returning such a vector.
+#'   Default is `0.1`.
+#' @param locs Optional numeric matrix (`N_obs x 2` or `N_obs x 3`) of observation
+#'   coordinates. If `NULL` (default), observations are generated directly at the mesh vertices.
+#' @param seed Optional integer for reproducibility.
+#'
+#' @return A list containing `y_mat` (`N_obs x num_year`), `mu_true` (`V`),
+#'   `beta_mat` (`V x num_year`), `Phi` (`N_obs x V`), `locs`, `sigma_obs`
+#'   (noise standard deviation of each observation location), and `params`.
+#' @export
+generate_toy_data_obs_noise <- function(
+    mesh,
+    num_year = 10,
+    mu_prior_mean = 0.0,
+    Q_mu = 1.0,
+    kappa = 1.0,
+    sigma_beta = 1.0,
+    v1 = 0.0,
+    v2 = 0.0,
+    sigma_e = 0.1,
+    locs = NULL,
+    seed = NULL
+) {
+  if (!is.null(seed)) {
+    set.seed(seed)
+  }
+
+  V <- nrow(mesh$loc)
+
+  # 1. Climatological mean field on mesh vertices
+  mu_true <- sample_normal_vector(
+    mean = mu_prior_mean,
+    mat = Q_mu,
+    N = V,
+    is_precision = TRUE
+  )
+
+  # 2. SPDE precision matrix for yearly fields
+  matrices <- build_spde_matrices(mesh, manifold = "planar")
+  Q_beta <- build_precision_matrix(matrices, kappa, sigma_beta, v1, v2)
+
+  # 3. Latent fields at mesh vertices (V x num_year)
+  beta_mat <- replicate(
+    num_year,
+    sample_normal_vector(
+      mean = mu_true,
+      mat = Q_beta,
+      N = V,
+      is_precision = TRUE
+    )
+  )
+
+  # 4. Projection to observation locations (if provided)
+  if (is.null(locs)) {
+    Phi <- Matrix::Diagonal(V)
+    signal_mat <- beta_mat
+  } else {
+    Phi <- fmesher::fm_basis(mesh, loc = locs)
+    stopifnot(abs(rowSums(Phi) - 1) < 1e-12)
+    signal_mat <- as.matrix(Phi %*% beta_mat)
+  }
+  N_obs <- nrow(signal_mat)
+
+  # 5. Noise standard deviation at each observation location
+  sigma_obs <- if (is.function(sigma_e)) {
+    sigma_e(if (is.null(locs)) mesh$loc else locs)
+  } else {
+    sigma_e
+  }
+  if (!(length(sigma_obs) %in% c(1L, N_obs)) || any(!is.finite(sigma_obs)) ||
+      any(sigma_obs <= 0)) {
+    stop("Arguments error: 'sigma_e' must give 1 or N_obs positive values.")
+  }
+
+  # 6. Observation noise and final Y (N_obs x num_year)
+  # Standard normal draws as in generate_toy_data(), rescaled location by location
+  z_mat <- matrix(rnorm(N_obs * num_year), nrow = N_obs, ncol = num_year)
+  epsilon <- sigma_obs * z_mat
+  y_mat <- signal_mat + epsilon
+
+  return(list(
+    y_mat = y_mat,
+    mu_true = mu_true,
+    beta_mat = beta_mat,
+    Phi = Phi,
+    locs = locs,
+    sigma_obs = sigma_obs,
+    params = list(
+      kappa = kappa,
+      sigma_beta = sigma_beta,
+      v1 = v1,
+      v2 = v2,
+      sigma_e = sigma_e,
+      seed = seed
+    )
+  ))
+}
+
