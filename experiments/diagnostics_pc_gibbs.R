@@ -1,4 +1,4 @@
-# experiments/diagnostics.R
+# experiments/diagnostics_pc_gibbs.R
 # Diagnostic plots and accuracy metrics for the C++ Gibbs sampler
 # (.run_gibbs_sampler_cpp(), src/SamplerRcpp.cpp) of the modeling_choices_v2 model
 # (parameters kappa, sigma_beta, v1, v2).
@@ -6,7 +6,7 @@
 # Requirements: packages coda, ggplot2, patchwork, fmesher, Matrix.
 #
 # Typical use:
-#   source("experiments/pc_gibbs_diagnostics.R")
+#   source("experiments/diagnostics_pc_gibbs.R")
 #   fit_diag <- cpp_fit_to_diagnostics(
 #     fit, Y_mat = Y_mat, Phi = Phi, matrices = matrices, num_burn_in = num_burn_in
 #   )
@@ -14,6 +14,9 @@
 #     res = fit_diag, mesh = mesh, sim_data = sim_data, truth = truth,
 #     num_burn_in = num_burn_in, elapsed = elapsed, year = 1L, vertex = 1L
 #   )
+# With full = FALSE, run_all_diagnostics() skips the autocorrelation plots, the
+# Gelman-Rubin plot and the posterior correlations (e.g. for misspecification
+# tests, where only the control needs the full convergence checks).
 #
 # Structure returned by cpp_fit_to_diagnostics() and used by the diagnostics:
 #   hyper          list with one matrix per chain: post burn-in draws x 5
@@ -26,7 +29,8 @@
 # The anomaly is therefore beta_tilde_i = beta_i - mu, draw by draw.
 #
 # `sim_data` is the output of a toy data generator (generate_toy_data,
-# generate_toy_data_matern, generate_toy_data_nonstationary, generate_toy_data_ar1):
+# generate_toy_data_matern, generate_toy_data_nonstationary, generate_toy_data_ar1,
+# generate_toy_data_obs_noise):
 # it must contain y_mat, mu_true, beta_mat, Phi and locs. The C++ sampler fixes
 # the prior mean of mu at 15, so generate the data with mu_prior_mean = 15.
 # `truth` is the list used to generate the data: kappa, sigma_beta, v1, v2, sigma_e.
@@ -202,7 +206,7 @@ diag_theme <- function(base_size = 11) {
     )
 }
 
-#' Plot MCMC Traces by Chain with Ground Truth (ggplot2)
+#' Plot MCMC Traces by Chain with Reference Values (ggplot2)
 #'
 #' The C++ sampler does not record the burn-in, so the traces start at
 #' `num_burn_in + 1`. The hyperparameters are shown at every iteration;
@@ -212,7 +216,8 @@ diag_theme <- function(base_size = 11) {
 #'
 #' @param res Output of `cpp_fit_to_diagnostics()`
 #' @param sim_data Output list of the toy data generator
-#' @param truth List of true values (kappa, sigma_beta, v1, v2, sigma_e)
+#' @param truth List of reference values (kappa, sigma_beta, v1, v2, sigma_e):
+#'   the true values when the data follow the model
 #' @param num_burn_in Number of burn-in iterations
 #' @param vertex Vertex index used for the beta_tilde trace
 #' @return Invisibly returns the ggplot object (it is also printed)
@@ -260,7 +265,11 @@ plot_mcmc_traces <- function(res, sim_data, truth, num_burn_in, vertex = 1L) {
     ggplot2::scale_colour_brewer(palette = "Dark2") +
     ggplot2::labs(
       title = "MCMC traces (post burn-in)",
-      subtitle = "Red: true value | beta_tilde only at the iterations where mu was saved",
+      subtitle = paste(
+        "Red: reference value (the true value when the data follow the model)",
+        "beta_tilde only at the iterations where mu was saved",
+        sep = "\n"
+      ),
       x = "Iteration",
       y = NULL,
       colour = "Chain"
@@ -407,23 +416,28 @@ compute_hyper_correlations <- function(res) {
   round(cor(as.matrix(get_hyper_mcmc(res))), 2)
 }
 
-#' Summarize Posterior Estimates vs Ground Truth (chains pooled)
+#' Summarize Posterior Estimates vs Reference Values (chains pooled)
 #'
-#' Also reports the derived physical quantities of modeling_choices_v2:
-#' range rho = sqrt(8) / kappa and anisotropy ratio a = exp(||v||).
+#' The reference values are the ones in `truth` (and the true anomaly and mean
+#' field of `sim_data`): they are the true values when the data follow the
+#' model; for misspecified data the hyperparameters have no true value, and the
+#' reference only shows where the model settles. Also reports the derived
+#' physical quantities of modeling_choices_v2: range rho = sqrt(8) / kappa and
+#' anisotropy ratio a = exp(||v||).
 #'
 #' @param res Output of `cpp_fit_to_diagnostics()`
 #' @param sim_data Output list of the toy data generator
-#' @param truth List of true values (kappa, sigma_beta, v1, v2, sigma_e)
+#' @param truth List of reference values (kappa, sigma_beta, v1, v2, sigma_e):
+#'   the true values when the data follow the model
 #' @param vertex Vertex index used for beta_tilde and mu
-#' @return Matrix with True, Mean, 2.5%, Median, and 97.5% quantiles
+#' @return Matrix with Reference, Mean, 2.5%, Median, and 97.5% quantiles
 summarize_hyperparameters <- function(res, sim_data, truth, vertex = 1L) {
   draws <- do.call(rbind, res$hyper)
   true_anomaly <- get_true_anomaly(sim_data)
 
   summ_vec <- function(x, true_val) {
     q <- quantile(x, c(0.025, 0.5, 0.975))
-    c(True = true_val, Mean = mean(x), `2.5%` = q[[1]], Median = q[[2]], `97.5%` = q[[3]])
+    c(Reference = true_val, Mean = mean(x), `2.5%` = q[[1]], Median = q[[2]], `97.5%` = q[[3]])
   }
 
   kappa <- draws[, "kappa"]
@@ -617,12 +631,16 @@ plot_spatial_year_diagnostics <- function(
 #' @param res Output of `cpp_fit_to_diagnostics()`
 #' @param mesh fmesher 2D mesh object
 #' @param sim_data Output list of the toy data generator
-#' @param truth List of true values (kappa, sigma_beta, v1, v2, sigma_e)
+#' @param truth List of reference values (kappa, sigma_beta, v1, v2, sigma_e):
+#'   the true values when the data follow the model
 #' @param num_burn_in Number of burn-in iterations
 #' @param elapsed Optional elapsed time in seconds
 #' @param year Year index for the spatial maps
 #' @param vertex Vertex index for the beta_tilde and mu traces
-#' @return Invisibly returns list of summary tables
+#' @param full Logical; if FALSE, skip the autocorrelation plots and effective
+#'   sample sizes, the Gelman-Rubin plot and the posterior correlations
+#' @return Invisibly returns list of summary tables (`ess` and `correlations`
+#'   are NULL when `full = FALSE`)
 run_all_diagnostics <- function(
     res,
     mesh,
@@ -631,7 +649,8 @@ run_all_diagnostics <- function(
     num_burn_in,
     elapsed = NULL,
     year = 1L,
-    vertex = 1L
+    vertex = 1L,
+    full = TRUE
 ) {
   cat("\n=== MCMC RUN SUMMARY ===\n")
   if (!is.null(elapsed)) {
@@ -644,20 +663,25 @@ run_all_diagnostics <- function(
 
   plot_mcmc_traces(res, sim_data, truth, num_burn_in, vertex = vertex)
 
-  ess_tab <- plot_mcmc_acf_ess(res, vertex = vertex)
-  cat("=== EFFECTIVE SAMPLE SIZE AND R-HAT (POST BURN-IN, ALL CHAINS) ===\n")
-  print(ess_tab, row.names = FALSE)
-  cat("\n")
+  ess_tab <- NULL
+  cor_mat <- NULL
+  if (full) {
+    ess_tab <- plot_mcmc_acf_ess(res, vertex = vertex)
+    cat("=== EFFECTIVE SAMPLE SIZE AND R-HAT (POST BURN-IN, ALL CHAINS) ===\n")
+    print(ess_tab, row.names = FALSE)
+    cat("\n")
 
-  plot_gelman_rubin(res, num_burn_in)
+    plot_gelman_rubin(res, num_burn_in)
 
-  cor_mat <- compute_hyper_correlations(res)
-  cat("=== POSTERIOR CORRELATIONS ===\n")
-  print(cor_mat)
-  cat("\n")
+    cor_mat <- compute_hyper_correlations(res)
+    cat("=== POSTERIOR CORRELATIONS ===\n")
+    print(cor_mat)
+    cat("\n")
+  }
 
   est_tab <- summarize_hyperparameters(res, sim_data, truth, vertex = vertex)
-  cat("=== POSTERIOR ESTIMATES VS GROUND TRUTH ===\n")
+  cat("=== POSTERIOR ESTIMATES VS REFERENCE VALUES ===\n")
+  cat("(reference = true value when the data follow the model)\n")
   print(est_tab)
   cat("\n")
 
@@ -666,8 +690,11 @@ run_all_diagnostics <- function(
   cat("=== ANOMALY FIELD RECONSTRUCTION ACCURACY ===\n")
   print(field_tab, row.names = FALSE)
 
-  mu_rmse <- sqrt(mean((rowMeans(res$mu_samples) - sim_data$mu_true)^2))
-  cat(sprintf("\nRMSE of posterior mean of mu (vertices): %.4f\n\n", mu_rmse))
+  # Only the vertices with data: in the mesh buffer mu is driven by the prior alone
+  has_data <- Matrix::colSums(sim_data$Phi) > 0
+  mu_err <- (rowMeans(res$mu_samples) - sim_data$mu_true)[has_data]
+  mu_rmse <- sqrt(mean(mu_err^2))
+  cat(sprintf("\nRMSE of posterior mean of mu (vertices with data): %.4f\n\n", mu_rmse))
 
   plot_spatial_year_diagnostics(mesh, sim_data, anomaly, year = year)
 
