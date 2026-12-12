@@ -3,6 +3,9 @@
 # Model: Y_i = Phi %*% beta_i + eps_i,   beta_i | mu, theta ~ N_V(mu, Q(theta)^-1)
 # ==============================================================================
 
+# PER COMPILARE NON RUNNARE TUTTO -> ESEGUI QUESTO COMANDO SUCCESSIVO:
+# source("experiments/test_real_spde_aniso.R")
+
 devtools::load_all(compile = FALSE)
 library(Matrix)
 library(fmesher)
@@ -17,30 +20,31 @@ set.seed(42)
 
 # Mesh con doppio cuscinetto esterno (offset) per allontanare gli effetti di bordo
 # di Neumann dal quadrato di interesse; triangoli più larghi fuori per contenere V.
-real_data <- prepare_real_planar_data(
-  path          = "data/climate_data.RData",
-  center        = c(41.9028, 12.4964), # Roma
-  shape         = "square",
-  side_km       = 2000,
-  scale_to_unit = TRUE,
-  build_mesh    = TRUE,
-  max_edge      = c(0.10, 0.25),       # fitto dentro, più largo nel buffer
-  offset        = c(0.05, 0.25),       # bordo esterno ampio (500 km extra per lato)
-  cutoff        = 0.04
-)
 
-# caso KNN
 # real_data <- prepare_real_planar_data(
 #   path          = "data/climate_data.RData",
 #   center        = c(41.9028, 12.4964), # Roma
-#   shape         = "knn",
-#   k             = 400L,
+#   shape         = "square",
+#   side_km       = 2000,
 #   scale_to_unit = TRUE,
 #   build_mesh    = TRUE,
-#   max_edge      = c(0.10, 0.25),
-#   offset        = c(0.05, 0.25),
+#   max_edge      = c(0.10, 0.25),       # fitto dentro, più largo nel buffer
+#   offset        = c(0.05, 0.25),       # bordo esterno ampio (500 km extra per lato)
 #   cutoff        = 0.04
 # )
+
+# caso KNN
+real_data <- prepare_real_planar_data(
+  path          = "data/climate_data.RData",
+  center        = c(41.9028, 12.4964), # Roma
+  shape         = "knn",
+  k             = 400L,
+  scale_to_unit = TRUE,
+  build_mesh    = TRUE,
+  max_edge      = c(0.092, 0.23), # prima era c(0.10, 0.25),
+  offset        = c(0.05, 0.25),
+  cutoff        = 0.04
+)
 
 Y_mat    <- as.matrix(real_data$y_mat)
 Phi      <- as(real_data$Phi, "dgCMatrix")
@@ -370,7 +374,7 @@ cat(sprintf("SD predittiva Y*(s)     -> media: %.3f °C (include sigma_eps = %.3
             mean(sqrt(sd_f_warm_vec^2 + mean_s2_e), na.rm = TRUE), sqrt(mean_s2_e)))
 
 # ------------------------------------------------------------------------------
-# 7. VISUALIZZAZIONI PULITE IN GGPLOT2 (ZERO WARNING, ASSI DINAMICI)
+# 7. VISUALIZZAZIONI CON MAPPA REALE SOVRAPPOSTA (COSTE E CONFINI)
 # ------------------------------------------------------------------------------
 interp_obs_to_grid <- function(vals_obs) {
   v_nodes <- numeric(mesh_obs$n)
@@ -384,6 +388,82 @@ obs_cold_vec  <- interp_obs_to_grid(anom_emp_obs[, idx_cold])
 obs_warm_vec  <- interp_obs_to_grid(anom_emp_obs[, idx_warm])
 diff_cold_vec <- obs_cold_vec - spde_cold_vec
 diff_warm_vec <- obs_warm_vec - spde_warm_vec
+
+xlim_km <- range(base_grid$x)
+ylim_km <- range(base_grid$y)
+
+# Proietta coste e confini reali nello stesso sistema tangente (x, y) in km
+make_coastline_df <- function(real_data, xlim_km, ylim_km) {
+  if (!requireNamespace("maps", quietly = TRUE)) {
+    message("Pacchetto 'maps' non trovato: installalo con install.packages('maps') per mostrare la mappa.")
+    return(data.frame(x = numeric(0), y = numeric(0), group = numeric(0)))
+  }
+
+  world <- ggplot2::map_data("world")
+  lat0  <- unname(real_data$meta$ref_latlon["lat"])
+  lon0  <- unname(real_data$meta$ref_latlon["lon"])
+  proj  <- real_data$meta$projection
+
+  # Esclude l'emisfero opposto prima di proiettare sul piano tangente
+  rad   <- pi / 180
+  cos_c <- sin(world$lat * rad) * sin(lat0 * rad) +
+    cos(world$lat * rad) * cos(lat0 * rad) * cos((world$long - lon0) * rad)
+
+  xy <- matrix(NA_real_, nrow = nrow(world), ncol = 2)
+  keep_hemi <- which(cos_c > 0.1)
+  xy[keep_hemi, ] <- project_to_plane(
+    lat        = world$lat[keep_hemi],
+    lon        = world$long[keep_hemi],
+    lat0       = lat0,
+    lon0       = lon0,
+    projection = proj
+  )
+
+  df <- data.frame(x = xy[, 1], y = xy[, 2], group = world$group)
+
+  # Spezza eventuali salti lungo l'antimeridiano (±180°)
+  n <- nrow(df)
+  if (n > 1L) {
+    same_grp <- df$group[-1L] == df$group[-n]
+    jump <- sqrt((df$x[-1L] - df$x[-n])^2 + (df$y[-1L] - df$y[-n])^2) > 500
+    bad  <- which(same_grp & !is.na(jump) & jump) + 1L
+    df$x[bad] <- NA_real_
+    df$y[bad] <- NA_real_
+  }
+
+  pad <- 500
+  near_box <- !is.na(df$x) & !is.na(df$y) &
+    df$x >= (xlim_km[1] - pad) & df$x <= (xlim_km[2] + pad) &
+    df$y >= (ylim_km[1] - pad) & df$y <= (ylim_km[2] + pad)
+  keep_groups <- unique(df$group[near_box])
+  df[df$group %in% keep_groups, , drop = FALSE]
+}
+
+coast_df  <- make_coastline_df(real_data, xlim_km, ylim_km)
+center_df <- data.frame(x = 0, y = 0)
+
+add_real_map <- function(line_col = "grey15", pt_col = "black") {
+  list(
+    geom_path(
+      data = coast_df,
+      aes(x = x, y = y, group = group),
+      inherit.aes = FALSE,
+      color = line_col,
+      linewidth = 0.38,
+      alpha = 0.8,
+      na.rm = TRUE
+    ),
+    geom_point(
+      data = center_df,
+      aes(x = x, y = y),
+      inherit.aes = FALSE,
+      shape = 4,
+      stroke = 0.9,
+      size = 2.0,
+      color = pt_col
+    )
+  )
+}
 
 theme_map <- function() {
   theme_minimal(base_size = 10) +
@@ -422,12 +502,13 @@ p_scatter <- ggplot(df_scatter, aes(x = obs, y = hat)) +
 df_mu <- data.frame(base_grid, val = mu_grid_vec)
 p_mu <- ggplot(df_mu, aes(x = x, y = y)) +
   geom_raster(aes(fill = val), interpolate = TRUE) +
-  geom_contour(aes(z = val), color = "grey15", alpha = 0.45, linewidth = 0.28, bins = 8, na.rm = TRUE) +
+  geom_contour(aes(z = val), color = "grey15", alpha = 0.35, linewidth = 0.25, bins = 8, na.rm = TRUE) +
+  add_real_map(line_col = "grey10", pt_col = "black") +
   scale_fill_gradientn(colors = hcl.colors(41, "YlOrRd", rev = TRUE),
                        na.value = "grey95", name = "Temp. media (°C)") +
-  scale_x_continuous(breaks = scales::pretty_breaks(n = 3), expand = c(0, 0)) +
+  scale_x_continuous(breaks = c(-500, 0, 500), expand = c(0, 0)) +
   scale_y_continuous(breaks = scales::pretty_breaks(n = 5), expand = c(0, 0)) +
-  coord_fixed() +
+  coord_fixed(xlim = xlim_km, ylim = ylim_km) +
   labs(
     title    = "Superficie media stimata m(s)",
     subtitle = sprintf("Dominio %.0f km su %s", scale_km, loc_label),
@@ -455,36 +536,38 @@ plot_year_comparison <- function(year_label, obs_vec, spde_vec, diff_vec) {
   df_diff <- data.frame(
     base_grid,
     val   = diff_vec,
-    panel = sprintf("Diff. Oss. − SPDE (RMS %.2f °C)", rmse_yr)
+    panel = sprintf("Oss. − SPDE (RMS %.2f °C)", rmse_yr)
   )
 
   p_pair <- ggplot(df_pair, aes(x = x, y = y)) +
     geom_raster(aes(fill = val), interpolate = TRUE) +
-    geom_contour(aes(z = val), color = "grey15", alpha = 0.45, linewidth = 0.28, bins = 8, na.rm = TRUE) +
+    geom_contour(aes(z = val), color = "grey15", alpha = 0.35, linewidth = 0.25, bins = 8, na.rm = TRUE) +
+    add_real_map(line_col = "grey15", pt_col = "black") +
     facet_wrap(~ panel, nrow = 1) +
     scale_fill_gradient2(
       low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
       midpoint = 0, limits = c(-lim_yr, lim_yr), oob = scales::squish,
       na.value = "grey95", name = "Anomalia (°C)"
     ) +
-    scale_x_continuous(breaks = scales::pretty_breaks(n = 3), expand = c(0, 0)) +
+    scale_x_continuous(breaks = c(-500, 0, 500), expand = c(0, 0)) +
     scale_y_continuous(breaks = scales::pretty_breaks(n = 5), expand = c(0, 0)) +
-    coord_fixed() +
+    coord_fixed(xlim = xlim_km, ylim = ylim_km) +
     labs(x = sprintf("x (km da %s)", loc_label), y = sprintf("y (km da %s)", loc_label)) +
     theme_map()
 
   p_diff <- ggplot(df_diff, aes(x = x, y = y)) +
     geom_raster(aes(fill = val), interpolate = TRUE) +
-    geom_contour(aes(z = val), color = "grey20", alpha = 0.35, linewidth = 0.25, bins = 6, na.rm = TRUE) +
+    geom_contour(aes(z = val), color = "grey20", alpha = 0.30, linewidth = 0.22, bins = 6, na.rm = TRUE) +
+    add_real_map(line_col = "grey15", pt_col = "black") +
     facet_wrap(~ panel, nrow = 1) +
     scale_fill_gradient2(
       low = "#5E3C99", mid = "#F7F7F7", high = "#E66101",
       midpoint = 0, limits = c(-lim_df, lim_df), oob = scales::squish,
       na.value = "grey95", name = sprintf("Δ °C (±%.1f)", lim_df)
     ) +
-    scale_x_continuous(breaks = scales::pretty_breaks(n = 3), expand = c(0, 0)) +
+    scale_x_continuous(breaks = c(-500, 0, 500), expand = c(0, 0)) +
     scale_y_continuous(breaks = scales::pretty_breaks(n = 5), expand = c(0, 0)) +
-    coord_fixed() +
+    coord_fixed(xlim = xlim_km, ylim = ylim_km) +
     labs(x = sprintf("x (km da %s)", loc_label), y = NULL) +
     theme_map()
 
@@ -510,16 +593,17 @@ lim_a <- range(df_sd$sd_a, na.rm = TRUE)
 
 p_sd_f <- ggplot(df_sd, aes(x = x, y = y)) +
   geom_raster(aes(fill = sd_f), interpolate = TRUE) +
-  geom_contour(aes(z = sd_f), color = "white", alpha = 0.4, linewidth = 0.22,
+  geom_contour(aes(z = sd_f), color = "white", alpha = 0.35, linewidth = 0.22,
                breaks = pretty(lim_f, n = 5), na.rm = TRUE) +
-  geom_point(data = obs_df, aes(x = x, y = y), size = 0.3, alpha = 0.25, color = "black") +
+  geom_point(data = obs_df, aes(x = x, y = y), size = 0.28, alpha = 0.22, color = "black") +
+  add_real_map(line_col = "cyan3", pt_col = "cyan2") +
   scale_fill_viridis_c(
     option = "magma", direction = -1,
     limits = lim_f, oob = scales::squish, na.value = "grey95", name = "SD (°C)"
   ) +
-  scale_x_continuous(breaks = scales::pretty_breaks(n = 3), expand = c(0, 0)) +
+  scale_x_continuous(breaks = c(-500, 0, 500), expand = c(0, 0)) +
   scale_y_continuous(breaks = scales::pretty_breaks(n = 5), expand = c(0, 0)) +
-  coord_fixed() +
+  coord_fixed(xlim = xlim_km, ylim = ylim_km) +
   labs(
     title    = sprintf("SD campo totale f_%d(s)", years[idx_warm]),
     subtitle = sprintf("Media %.3f °C (scala 98° pct: %.2f °C)", mean(df_sd$sd_f, na.rm = TRUE), cap_f),
@@ -529,15 +613,16 @@ p_sd_f <- ggplot(df_sd, aes(x = x, y = y)) +
 
 p_sd_a <- ggplot(df_sd, aes(x = x, y = y)) +
   geom_raster(aes(fill = sd_a), interpolate = TRUE) +
-  geom_contour(aes(z = sd_a), color = "white", alpha = 0.4, linewidth = 0.22, bins = 6, na.rm = TRUE) +
-  geom_point(data = obs_df, aes(x = x, y = y), size = 0.3, alpha = 0.25, color = "black") +
+  geom_contour(aes(z = sd_a), color = "white", alpha = 0.35, linewidth = 0.22, bins = 6, na.rm = TRUE) +
+  geom_point(data = obs_df, aes(x = x, y = y), size = 0.28, alpha = 0.22, color = "black") +
+  add_real_map(line_col = "cyan3", pt_col = "cyan2") +
   scale_fill_viridis_c(
     option = "magma", direction = -1,
     limits = lim_a, na.value = "grey95", name = "SD (°C)"
   ) +
-  scale_x_continuous(breaks = scales::pretty_breaks(n = 3), expand = c(0, 0)) +
+  scale_x_continuous(breaks = c(-500, 0, 500), expand = c(0, 0)) +
   scale_y_continuous(breaks = scales::pretty_breaks(n = 5), expand = c(0, 0)) +
-  coord_fixed() +
+  coord_fixed(xlim = xlim_km, ylim = ylim_km) +
   labs(
     title    = sprintf("SD anomalia %d (f − m)", years[idx_warm]),
     subtitle = sprintf("Media %.3f °C (range %.2f–%.2f °C)", mean(df_sd$sd_a, na.rm = TRUE), lim_a[1], lim_a[2]),

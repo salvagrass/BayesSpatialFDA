@@ -26,22 +26,22 @@ Rcpp::List run_gibbs_sampler(
     size_t num_iters,
     size_t num_burn_in
 ){
-    
+
     Eigen::initParallel();
-    Eigen::setNbThreads(1); 
-    
+    Eigen::setNbThreads(1);
+
     omp_set_nested(1);
     omp_set_max_active_levels(2);
 
     using SpMat = Eigen::SparseMatrix<double>;
 
-    
+
     const long num_obs = Y.rows();
     const long num_years = Y.cols();
     const long num_vertices = Phi.cols();
 
     SpMat PhiTPhi = Phi.transpose() * Phi;
-    PhiTPhi.makeCompressed(); 
+    PhiTPhi.makeCompressed();
 
     Eigen::MatrixXd PhiTY = Phi.transpose() * Y;
     double YTY_sum = Y.squaredNorm();
@@ -61,7 +61,7 @@ Rcpp::List run_gibbs_sampler(
     init_states.reserve(config.num_chains);
 
     // Using a generator to compute different states
-    std::mt19937 rng(4242); 
+    std::mt19937 rng(4242);
     std::uniform_real_distribution<double> runif_kappa(0.5, 3.0); // Da molto range a poco range
     std::uniform_real_distribution<double> runif_sigma(0.5, 2.0);
     std::uniform_real_distribution<double> runif_v(-0.7, 0.7);    // Anisotropia in varie direzioni
@@ -71,15 +71,15 @@ Rcpp::List run_gibbs_sampler(
         ModelState st;
         st.spatial_coeffs = Eigen::MatrixXd::Zero(num_vertices, num_years);
         st.gp_mean = Eigen::VectorXd::Zero(num_vertices);
-        
+
         st.spde_hyperparameters = Eigen::Vector4d(
-            runif_kappa(rng), 
-            runif_sigma(rng), 
-            runif_v(rng), 
+            runif_kappa(rng),
+            runif_sigma(rng),
+            runif_v(rng),
             runif_v(rng)
         );
         st.error_variance = runif_eps(rng);
-        
+
         init_states.push_back(st);
     }
 
@@ -88,7 +88,7 @@ Rcpp::List run_gibbs_sampler(
     I_v.setIdentity();
 
     SpMat matrix_1ring = Gx + Gy + Gxy + I_v;
-    SpMat matrix_2ring = matrix_1ring * matrix_1ring; 
+    SpMat matrix_2ring = matrix_1ring * matrix_1ring;
     SpMat asis_pattern = PhiTPhi + I_v;
     SpMat mh_pattern = matrix_2ring + PhiTPhi;
 
@@ -104,7 +104,7 @@ Rcpp::List run_gibbs_sampler(
 
         engine.add_step(std::make_unique<MuCenteredStep>(mu_prior, prior_var, matrix_2ring));
         engine.add_step(std::make_unique<AsisStep>(mu_prior, prior_var, asis_pattern));
-        
+
         Eigen::Matrix4d empirical_cov = Eigen::Matrix4d::Identity() * 0.01;
 
         engine.add_step(std::make_unique<BlockMHStep>(
@@ -112,7 +112,7 @@ Rcpp::List run_gibbs_sampler(
             std::make_unique<ProposalHaario>(num_burn_in, 100, empirical_cov),
             mh_pattern
         ));
-        
+
         engine.add_step(std::make_unique<Sigma2Step>(1.0, 0.1));
 
         // Recorder
