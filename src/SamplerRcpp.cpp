@@ -15,6 +15,18 @@
 #include "GibbsSampler/GibbsSteps.hpp"
 #include "GibbsSampler/StepUtils.hpp"
 
+#include "RBindings.hpp"
+
+// Plain-C++ mirror of one normalized record spec entry from R. The Rcpp::List
+// is translated into these once, on the main thread, so the per-chain configure
+// lambda never touches R objects (Rcpp is not thread-safe).
+struct RecordSpec {
+    std::string field, name, reducer, shape;
+    std::vector<int> rows, cols;
+    size_t nrow = 1, ncol = 1, thin = 1;
+    bool   burnin = false;
+};
+
 // [[Rcpp::export(name = ".run_gibbs_sampler_cpp")]]
 Rcpp::List run_gibbs_sampler(
     const Eigen::SparseMatrix<double>& Phi,
@@ -24,7 +36,8 @@ Rcpp::List run_gibbs_sampler(
     const Eigen::SparseMatrix<double>& Gxy,
     const Eigen::VectorXd& C,
     size_t num_iters,
-    size_t num_burn_in
+    size_t num_burn_in,
+    Rcpp::List spec
 ){
     
     Eigen::initParallel();
@@ -92,6 +105,26 @@ Rcpp::List run_gibbs_sampler(
     SpMat asis_pattern = PhiTPhi + I_v;
     SpMat mh_pattern = matrix_2ring + PhiTPhi;
 
+    // 5b. Translate the normalized record spec (already validated in R) into
+    //     plain C++ once, here on the main thread.
+    std::vector<RecordSpec> specs;
+    specs.reserve(spec.size());
+    for (R_xlen_t i = 0; i < spec.size(); ++i) {
+        Rcpp::List e = spec[i];
+        RecordSpec rs;
+        rs.field   = Rcpp::as<std::string>(e["field"]);
+        rs.name    = Rcpp::as<std::string>(e["name"]);
+        rs.reducer = Rcpp::as<std::string>(e["reducer"]);
+        rs.shape   = Rcpp::as<std::string>(e["shape"]);
+        rs.rows    = Rcpp::as<std::vector<int>>(e["rows"]);
+        rs.cols    = Rcpp::as<std::vector<int>>(e["cols"]);
+        rs.nrow    = Rcpp::as<size_t>(e["nrow"]);
+        rs.ncol    = Rcpp::as<size_t>(e["ncol"]);
+        rs.thin    = Rcpp::as<size_t>(e["thin"]);
+        rs.burnin  = Rcpp::as<bool>(e["burnin"]);
+        specs.push_back(std::move(rs));
+    }
+
     // 6. ChainRunner
     uint64_t base_seed = 42;
     ChainRunner runner(ctx, init_states, base_seed, num_iters, num_burn_in);
@@ -115,38 +148,31 @@ Rcpp::List run_gibbs_sampler(
         
         engine.add_step(std::make_unique<Sigma2Step>(1.0, 0.1));
 
-        // Recorder
-        engine.add_collector(std::make_unique<ScalarRecorder>(
-            num_iters, 0, 1, "new_theta",
-            [](const SamplerContext& ctx, const ModelState& s, const SamplerMemory& mem){
-                return mem.new_theta ? 1.0 : 0.0;
-            }
-        ));
-        engine.add_collector(std::make_unique<ScalarRecorder>(
-            num_iters, num_burn_in, 1, "sigma2_epsilon",
-            [](const SamplerContext& ctx, const ModelState& s, const SamplerMemory& mem){
-                return s.error_variance;
-            }
-        ));
-        engine.add_collector(std::make_unique<VectorRecorder>(
-            num_iters, num_burn_in, 1, 4, "theta",
-            [](const SamplerContext& c, const ModelState& s, const SamplerMemory& m) {
-                return s.spde_hyperparameters;
-            }
-        ));
-        engine.add_collector(std::make_unique<VectorRecorder>(
-            num_iters, num_burn_in, 100, num_vertices, "mu",
-            [](const SamplerContext& c, const ModelState& s, const SamplerMemory& m) {
-                return s.gp_mean;
-            }
-        ));
+        // Recorders: one per normalized record spec entry. R already validated
+        // and resolved field / slice / shape / result dims; here we only pick
+        // the matching recorder and build its extractor. The burnin flag maps
+        // to num_skip: keep burn-in -> skip 0, else skip past num_burn_in.
+        for (const RecordSpec& rs : specs) {
+            const size_t skip = rs.burnin ? 0 : num_burn_in;
 
-        engine.add_collector(std::make_unique<MatrixRecorder>(
-            num_iters,num_burn_in,150,num_vertices,num_years,"beta",
-            [](const SamplerContext& c, const ModelState& s, const SamplerMemory& m){
-                return s.spatial_coeffs;
+            if (rs.reducer != "none") {               // online mean/sd (Welford)
+                engine.add_collector(std::make_unique<SummaryRecorder>(
+                    skip, rs.thin, rs.name, rs.reducer, rs.nrow, rs.ncol,
+                    rbindings::make_matrix_extractor(rs.field, rs.rows, rs.cols)));
+            } else if (rs.shape == "scalar") {
+                engine.add_collector(std::make_unique<ScalarRecorder>(
+                    num_iters, skip, rs.thin, rs.name,
+                    rbindings::make_scalar_extractor(rs.field, rs.rows, rs.cols)));
+            } else if (rs.shape == "vector") {
+                engine.add_collector(std::make_unique<VectorRecorder>(
+                    num_iters, skip, rs.thin, rs.nrow, rs.name,
+                    rbindings::make_vector_extractor(rs.field, rs.rows, rs.cols)));
+            } else {                                   // matrix trace
+                engine.add_collector(std::make_unique<MatrixRecorder>(
+                    num_iters, skip, rs.thin, rs.nrow, rs.ncol, rs.name,
+                    rbindings::make_matrix_extractor(rs.field, rs.rows, rs.cols)));
             }
-        ));
+        }
 
         // Modifier protetto per OpenMP: Rcpp NON può essere chiamato dai background thread
         engine.add_modifier([&p](const SamplerContext& c, const SamplerMemory& m, const ModelState& s) {
@@ -162,16 +188,29 @@ Rcpp::List run_gibbs_sampler(
     // 7. Esecuzione Parallela
     std::vector<ChainOutput> outs = runner.run();
 
-    // 8. Ritorna tutte le catene al backend R
+    // 8. Return every chain to R, keyed by the spec's output names. Each entry
+    //    is shaped by its recorder: scalar trace -> numeric vector, vector trace
+    //    -> list of vectors, matrix trace -> list of matrices, and a reducer
+    //    (mean/sd) -> a single summary matrix.
+    const int n_rec = static_cast<int>(specs.size());
     Rcpp::List r_chains(config.num_chains);
     for (size_t i = 0; i < config.num_chains; ++i) {
-        r_chains[i] = Rcpp::List::create(
-            Rcpp::Named("sigma_epsilon") = outs[i].scalars.at("sigma2_epsilon"),
-            Rcpp::Named("theta")         = outs[i].vectors.at("theta"),
-            Rcpp::Named("mu")            = outs[i].vectors.at("mu"),
-            Rcpp::Named("beta")          = outs[i].matrices.at("beta"),
-            Rcpp::Named("theta_accept")  = outs[i].scalars.at("new_theta")
-        );
+        Rcpp::List chain(n_rec);
+        Rcpp::CharacterVector chain_names(n_rec);
+        for (int j = 0; j < n_rec; ++j) {
+            const RecordSpec& rs = specs[j];
+            if (rs.reducer != "none")
+                chain[j] = Rcpp::wrap(outs[i].matrices.at(rs.name).front());
+            else if (rs.shape == "matrix")
+                chain[j] = Rcpp::wrap(outs[i].matrices.at(rs.name));
+            else if (rs.shape == "scalar")
+                chain[j] = Rcpp::wrap(outs[i].scalars.at(rs.name));
+            else
+                chain[j] = Rcpp::wrap(outs[i].vectors.at(rs.name));
+            chain_names[j] = rs.name;
+        }
+        chain.names() = chain_names;
+        r_chains[i] = chain;
     }
 
     return r_chains;

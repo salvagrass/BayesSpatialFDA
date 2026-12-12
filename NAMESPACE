@@ -3,6 +3,7 @@
 export(build_precision_matrix)
 export(build_spde_matrices)
 export(generate_toy_data)
+export(run_gibbs_sampler)
 export(sample_normal_vector)
 import(Matrix)
 import(RcppEigen)

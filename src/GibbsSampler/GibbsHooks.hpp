@@ -81,7 +81,6 @@ public:
         out.vectors[this->name] = std::move(save_buf);
     }
 
-
 private:
     Extractor extractor;
     std::vector<Vector> save_buf;
@@ -113,4 +112,58 @@ public:
 private:
     Extractor extractor;
     std::vector<Matrix> save_buf;
+};
+
+// Online posterior summary: keeps a running mean and variance over the
+// retained draws (Welford) instead of storing the trace. Memory is O(field
+// size), independent of the number of iterations -- the cheap alternative to
+// a MatrixRecorder for high-dimensional fields (e.g. mean(beta), sd(beta)).
+//
+// Everything is held as an Eigen::MatrixXd: a vector field is an (n x 1)
+// matrix, a scalar a (1 x 1) matrix, so one class covers every shape. The
+// extractor returns the (already sliced) quantity as a matrix each draw.
+// Unlike the trace recorders it needs no num_iter: nothing is preallocated to
+// the draw count.
+class SummaryRecorder : public Recorder{
+using Matrix = Eigen::MatrixXd;
+using Extractor = std::function<Matrix(const SamplerContext& ctx,const ModelState& state,const SamplerMemory& mem)>;
+
+public:
+    SummaryRecorder(size_t num_skip,size_t thin,std::string name,std::string reducer,
+                    size_t num_rows,size_t num_cols,Extractor extractor_)
+    : Recorder(num_skip,thin,name),
+    is_sd(reducer == "sd"),
+    extractor(std::move(extractor_)),
+    mean(Matrix::Zero(num_rows,num_cols)),
+    M2(Matrix::Zero(num_rows,num_cols)){}
+
+    void observe(
+        const SamplerContext& ctx,
+        const ModelState& state,
+        const SamplerMemory& mem
+    ) override {
+        if(!this->should_record(mem.curr_iter)) return;
+        const Matrix x = extractor(ctx,state,mem);
+        ++count;
+        const Matrix delta = x - mean;
+        mean += delta / static_cast<double>(count);
+        M2   += delta.cwiseProduct(x - mean);   // uses the UPDATED mean
+    }
+
+    void export_to_output(ChainOutput& out) override{
+        if(!is_sd){
+            out.matrices[this->name] = { mean };
+        } else {
+            Matrix sd = (count > 1)
+                ? Matrix((M2 / static_cast<double>(count - 1)).cwiseSqrt())
+                : Matrix(Matrix::Zero(mean.rows(), mean.cols()));
+            out.matrices[this->name] = { std::move(sd) };
+        }
+    }
+
+private:
+    const bool is_sd;      // false -> emit mean, true -> emit sample sd
+    Extractor extractor;
+    Matrix mean, M2;       // Welford accumulators
+    long count = 0;
 };
