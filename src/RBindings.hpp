@@ -1,22 +1,20 @@
 #pragma once
-// =====================================================================
-// RBindings.hpp -- R <-> C++ glue (the "bindings" layer).
+// RBindings.hpp: R <-> C++ glue (the "bindings" layer).
 //
 // Builds the extractor lambdas that specialize the generic recorders in
-// GibbsSampler/GibbsHooks.hpp to a specific field + slice of ModelState.
-// This is the ONE place that knows the concrete field names, so the engine
+// GibbsSampler/GibbsHooks.hpp to a specific field and slice of ModelState.
+// This is the one place that knows the concrete field names, so the engine
 // headers stay generic and R-agnostic.
 //
 // A maker takes the already-validated, 0-based (field, rows, cols) from the
 // normalized record spec and returns a std::function the recorder stores and
-// calls once per retained draw. rows/cols are captured BY VALUE into the
+// calls once per retained draw. rows/cols are captured by value into the
 // closure (they must outlive the setup scope); the current ModelState is
-// passed in as an argument each call, never captured.
+// passed as an argument each call, never captured.
 //
-// DRY: make_matrix_extractor is the single source of truth. A vector-shaped
-// slice is returned oriented as an (n x 1) matrix and a scalar as (1 x 1), so
-// make_vector_extractor / make_scalar_extractor are trivial adapters over it.
-// =====================================================================
+// make_matrix_extractor is the single source of truth: a vector-shaped slice
+// is returned as an (n x 1) matrix and a scalar as (1 x 1), so the vector and
+// scalar makers are adapters over it (the scalar one specialized, see below).
 
 #include <functional>
 #include <numeric>
@@ -32,7 +30,7 @@ using ScalarFn = std::function<double(const SamplerContext&, const ModelState&, 
 using VectorFn = std::function<Eigen::VectorXd(const SamplerContext&, const ModelState&, const SamplerMemory&)>;
 using MatrixFn = std::function<Eigen::MatrixXd(const SamplerContext&, const ModelState&, const SamplerMemory&)>;
 
-// ---- small helpers --------------------------------------------------
+// Small helpers
 
 // Turn "empty = all" into an explicit 0-based index list of length n.
 inline std::vector<int> resolve(const std::vector<int>& idx, Eigen::Index n) {
@@ -59,12 +57,11 @@ inline Eigen::MatrixXd gather_block(const Eigen::MatrixXd& B,
     return out;
 }
 
-// ---- the source of truth: field + slice -> MatrixXd extractor -------
-// Used directly by MatrixRecorder (shape == matrix) and by SummaryRecorder
-// (any shape, since it accumulates as MatrixXd). The vector/scalar adapters
-// below reuse it. The index-size pattern mirrors the `shape` R computed:
-// a single-element dimension collapses, so a vector slice comes back (n x 1)
-// and a scalar (1 x 1).
+// Field and slice to MatrixXd extractor. Used directly by MatrixRecorder
+// (matrix shape) and by SummaryRecorder (any shape, since it accumulates as
+// MatrixXd); the vector and scalar makers below reuse it. A single-element
+// dimension collapses, matching the `shape` R computed, so a vector slice
+// comes back (n x 1) and a scalar (1 x 1).
 inline MatrixFn make_matrix_extractor(const std::string& field,
                                       std::vector<int> rows, std::vector<int> cols) {
     if (field == "error_variance")
@@ -115,11 +112,10 @@ inline MatrixFn make_matrix_extractor(const std::string& field,
     throw std::invalid_argument("make_matrix_extractor: unknown field '" + field + "'");
 }
 
-// ---- vector adapter: reuse the matrix extractor ---------------------
-// A vector-shaped slice is (n x 1), so .col(0) is the whole thing. The return
-// type is itself a (heap-allocated) VectorXd, so there is no allocation-free
-// version to specialize to -- delegating to the single source of truth is the
-// right default here.
+// Vector adapter: reuse the matrix extractor. A vector-shaped slice is (n x 1),
+// so .col(0) is the whole thing. The return type is a heap-allocated VectorXd,
+// so there is no allocation-free form to specialize to; delegating to the
+// single source of truth is the right default.
 inline VectorFn make_vector_extractor(const std::string& field,
                                       std::vector<int> rows, std::vector<int> cols) {
     MatrixFn m = make_matrix_extractor(field, std::move(rows), std::move(cols));
@@ -129,14 +125,13 @@ inline VectorFn make_vector_extractor(const std::string& field,
     };
 }
 
-// ---- scalar maker: specialized to avoid any allocation --------------
-// A scalar record is a single double each draw. Unlike the vector/matrix
-// makers, whose Eigen return types must allocate anyway, the scalar path can
-// return the value directly -- so we do NOT delegate to make_matrix_extractor
-// (which would build a throwaway 1x1 MatrixXd every sweep). This maker feeds
-// ScalarRecorder, whose observe() runs on every retained iteration, and the
-// sampling loop in this codebase is kept allocation-free by design. The small
-// duplication of the field dispatch is the deliberate price for that.
+// Scalar maker, specialized to avoid allocation. A scalar record is one double
+// per draw; unlike the vector/matrix makers (whose Eigen return types allocate
+// anyway), the scalar path returns the value directly, so it does not delegate
+// to make_matrix_extractor (which would build a throwaway 1x1 MatrixXd every
+// sweep). It feeds ScalarRecorder, whose observe() runs on every retained
+// iteration, in an allocation-free sampling loop. The small duplicated field
+// dispatch is the deliberate price.
 inline ScalarFn make_scalar_extractor(const std::string& field,
                                       std::vector<int> rows, std::vector<int> cols) {
     if (field == "error_variance")

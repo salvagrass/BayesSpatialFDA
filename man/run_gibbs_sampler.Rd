@@ -14,7 +14,10 @@ run_gibbs_sampler(
   num_iters,
   num_burn_in,
   record = c("theta", "sigma2", "accept", "mean(beta)", "sd(beta)", "mean(mu)", "sd(mu)"),
-  thin = 1L
+  thin = 1L,
+  priors = list(),
+  proposal = list(),
+  parallel = list()
 )
 }
 \arguments{
@@ -31,13 +34,35 @@ run_gibbs_sampler(
 \item{num_burn_in}{Number of initial sweeps treated as burn-in.}
 
 \item{record}{What to record, as a character vector or list of record
-expressions; see \code{\link[=validate_record]{validate_record()}} for the grammar (e.g. \code{"theta"},
+expressions; see \code{validate_record()} for the grammar (e.g. \code{"theta"},
 \code{"beta[,2]"}, \code{"mean(beta)"}, or \code{list(target = "mu", thin = 10)}). The
 default keeps cheap traces for the small parameters and online mean/sd
 summaries for the high-dimensional fields.}
 
 \item{thin}{Default thinning applied to every record entry that does not
 override it via the list form.}
+
+\item{priors}{Optional named list of model priors; any omitted component or
+field falls back to a tuned default. Components: \code{mu = list(mean, var)}
+(GP-mean prior, \code{mean} a scalar broadcast over the \code{V} vertices or a
+length-\code{V} vector); \code{sigma2 = list(shape, rate)} (inverse-gamma error
+variance); and \code{theta = list(type, ...)} for the SPDE hyperparameters, with
+\code{type = "eg"} (default; \code{lambda_kappa}, \code{lambda_sigma}, \code{prec_v}) or \code{"pc"}
+(\code{lambda_kappa}, \code{lambda_v}, \code{lambda_sigma}). See \code{validate_priors()}.}
+
+\item{proposal}{Optional named list choosing the Metropolis-Hastings proposal
+for the SPDE hyperparameters. \code{type} is \code{"haario"} (adaptive, default) or
+\code{"fixed"}. Both take \code{cov}, a positive scalar (used as \code{cov * I}) or a 4x4
+positive-definite matrix; \code{"haario"} also takes \code{warmup}, the number of
+initial sweeps run with a fixed proposal before adaptation (below
+\code{num_burn_in}). See \code{validate_proposal()}.}
+
+\item{parallel}{Optional named list for parallel execution and
+reproducibility. \code{num_chains} is the number of independent chains (default
+3); \code{cores} is the thread budget (default: detected cores), split across
+chains to parallelise each sweep's factorizations; \code{seed} (default 42)
+makes the run reproducible and is stable across chain counts. See
+\code{validate_parallel()}.}
 }
 \value{
 A named list with one element per chain (\code{chain1}, \code{chain2}, ...).
@@ -48,11 +73,50 @@ matrices, and a \code{mean()}/\code{sd()} summary a single matrix.
 \description{
 User-facing entry point for the Bayesian spatial functional model. It
 validates the inputs, lowers the friendly \code{record} specification into the
-normalized spec the C++ backend consumes (see \code{\link[=validate_record]{validate_record()}}), and
+normalized spec the C++ backend consumes (see \code{validate_record()}), and
 calls the compiled multi-chain Gibbs sampler.
 }
 \details{
 The problem dimensions are derived from the inputs, so they never have to be
 passed by hand: \code{V} (number of mesh vertices / basis functions) is
 \code{ncol(Phi)} and \code{T} (number of years) is \code{ncol(Y)}.
+}
+\examples{
+\dontrun{
+# Build a small synthetic problem
+library(fmesher)
+mesh <- fm_mesh_2d(loc.domain = rbind(c(0, 0), c(0, 10), c(10, 0), c(10, 10)),
+                   max.edge = c(1, 3), cutoff = 0.6)
+mats <- build_spde_matrices(mesh, manifold = "planar")
+sim  <- generate_toy_data(mesh, num_year = 10, kappa = 1.5, seed = 1)
+
+Phi <- sim$Phi;  Y <- sim$y_mat
+Gx  <- mats$K11; Gy <- mats$K22; Gxy <- mats$K12
+C   <- Matrix::diag(mats$C)
+
+# 1. Defaults: EG prior, adaptive proposal, 3 chains, seed 42
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C,
+                         num_iters = 2000, num_burn_in = 500)
+
+# 2. Priors: switch the SPDE-hyperparameter prior to PC
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  priors = list(mu     = list(mean = 15, var = 100),
+                sigma2 = list(shape = 1, rate = 0.1),
+                theta  = list(type = "pc", lambda_kappa = 0.5,
+                              lambda_v = 1, lambda_sigma = 1.2)))
+
+# 3. Proposal: a fixed covariance, or a longer adaptive warm-up
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  proposal = list(type = "fixed", cov = 0.02))          # cov * I
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  proposal = list(type = "haario", cov = 0.01, warmup = 200))
+
+# 4. Parallelism / reproducibility
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  parallel = list(num_chains = 4, cores = 8, seed = 123))
+
+# 5. Record only what you need, thinned
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  record = list("sigma2", "theta", list(target = "beta", thin = 50)))
+}
 }
