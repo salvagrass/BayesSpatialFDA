@@ -12,14 +12,15 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // build_spde_matrices_cpp
-Rcpp::List build_spde_matrices_cpp(const Eigen::MatrixXd& V, const Eigen::MatrixXi& F);
-RcppExport SEXP _BayesSpatialFDA_build_spde_matrices_cpp(SEXP VSEXP, SEXP FSEXP) {
+Rcpp::List build_spde_matrices_cpp(const Eigen::MatrixXd& V, const Eigen::MatrixXi& F, const std::string& type);
+RcppExport SEXP _BayesSpatialFDA_build_spde_matrices_cpp(SEXP VSEXP, SEXP FSEXP, SEXP typeSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< const Eigen::MatrixXd& >::type V(VSEXP);
     Rcpp::traits::input_parameter< const Eigen::MatrixXi& >::type F(FSEXP);
-    rcpp_result_gen = Rcpp::wrap(build_spde_matrices_cpp(V, F));
+    Rcpp::traits::input_parameter< const std::string& >::type type(typeSEXP);
+    rcpp_result_gen = Rcpp::wrap(build_spde_matrices_cpp(V, F, type));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -43,7 +44,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_BayesSpatialFDA_build_spde_matrices_cpp", (DL_FUNC) &_BayesSpatialFDA_build_spde_matrices_cpp, 2},
+    {"_BayesSpatialFDA_build_spde_matrices_cpp", (DL_FUNC) &_BayesSpatialFDA_build_spde_matrices_cpp, 3},
     {"_BayesSpatialFDA_run_gibbs_sampler", (DL_FUNC) &_BayesSpatialFDA_run_gibbs_sampler, 8},
     {NULL, NULL, 0}
 };

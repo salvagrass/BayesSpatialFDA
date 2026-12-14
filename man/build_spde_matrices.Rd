@@ -4,12 +4,12 @@
 \alias{build_spde_matrices}
 \title{Build SPDE Matrices (Isotropic)}
 \usage{
-build_spde_matrices(mesh, manifold = c("planar", "sphere"))
+build_spde_matrices(mesh, manifold = c("planar", "spherical"))
 }
 \arguments{
 \item{mesh}{An \code{fm_mesh_2d} object created via \code{fmesher}.}
 
-\item{manifold}{Character string. Either \code{"planar"} or \code{"sphere"}.}
+\item{manifold}{Character string. Either \code{"planar"} or \code{"spherical"}.}
 }
 \value{
 A list containing two sparse matrices: \code{C} (Mass) and \code{K} (Stiffness).

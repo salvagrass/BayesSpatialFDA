@@ -100,7 +100,7 @@ Rcpp::List run_gibbs_sampler(
 
     runner.configure([&](GibbsEngine& engine) {
         Eigen::VectorXd mu_prior = Eigen::VectorXd::Constant(num_vertices,15.0);
-        double prior_var = 100.0;
+        double prior_var = 1e6;
 
         engine.add_step(std::make_unique<MuCenteredStep>(mu_prior, prior_var, matrix_2ring));
         engine.add_step(std::make_unique<AsisStep>(mu_prior, prior_var, asis_pattern));
@@ -109,7 +109,7 @@ Rcpp::List run_gibbs_sampler(
 
         engine.add_step(std::make_unique<BlockMHStep>(
             std::make_unique<EGPrior>(0.53, 1.20, 1.13),
-            std::make_unique<ProposalHaario>(num_burn_in, 100, empirical_cov),
+            std::make_unique<ProposalHaario>(num_burn_in, 500, empirical_cov),
             mh_pattern
         ));
 
