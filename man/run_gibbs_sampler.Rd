@@ -58,11 +58,15 @@ initial sweeps run with a fixed proposal before adaptation (below
 \code{num_burn_in}). See \code{validate_proposal()}.}
 
 \item{parallel}{Optional named list for parallel execution and
-reproducibility. \code{num_chains} is the number of independent chains (default
-3); \code{cores} is the thread budget (default: detected cores), split across
-chains to parallelise each sweep's factorizations; \code{seed} (default 42)
-makes the run reproducible and is stable across chain counts. See
-\code{validate_parallel()}.}
+reproducibility. Parallelism is opt-in: both thread counts default to 1, so
+the default run is serial. \code{num_chains} is the number of independent chains
+produced (default 3, a statistical choice). \code{chain_threads} is how many of
+them run concurrently (default 1, at most \code{num_chains}); \code{chol_threads} is
+how many of a sweep's independent factorizations run concurrently (default
+1, at most 5). The two levels nest, so the machine sees
+\code{chain_threads * chol_threads} threads and a run that exceeds the physical
+cores warns. \code{seed} (default 42) makes the run reproducible and is stable
+across chain counts and thread counts. See \code{validate_parallel()}.}
 }
 \value{
 A named list with one element per chain (\code{chain1}, \code{chain2}, ...).
@@ -111,9 +115,13 @@ fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
 fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
   proposal = list(type = "haario", cov = 0.01, warmup = 200))
 
-# 4. Parallelism / reproducibility
+# 4. Parallelism (opt-in; the default is serial) and reproducibility
 fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-  parallel = list(num_chains = 4, cores = 8, seed = 123))
+  parallel = list(num_chains = 3, chain_threads = 3, chol_threads = 2,
+                  seed = 123))
+# 3 chains produced but run one at a time, on a machine with few cores:
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
+  parallel = list(num_chains = 3, chain_threads = 1))
 
 # 5. Record only what you need, thinned
 fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,

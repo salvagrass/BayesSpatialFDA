@@ -30,9 +30,16 @@ enum ThetaIdx : int {
 /**
  * @struct ParallelConfig
  * @brief Threading configuration across MCMC chains and linear algebra routines.
+ *
+ * num_chains is how many chains are produced (a statistical choice);
+ * chain_threads is how many of them run concurrently (<= num_chains), so the
+ * two are independent and N chains can run serially. chol_threads is the inner
+ * fan-out over the independent factorizations of one sweep. The levels nest,
+ * so the machine sees chain_threads * chol_threads threads.
  */
 struct ParallelConfig{
     int num_chains = 1;
+    int chain_threads = 1;
     int chol_threads = 1;
 };
 

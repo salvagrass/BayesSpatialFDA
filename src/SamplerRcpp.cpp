@@ -107,13 +107,15 @@ Rcpp::List run_gibbs_sampler(
     double YTY_sum = Y.squaredNorm();
 
     // 3. Parallel configuration, from the normalized `parallel` spec (R's
-    //    validate_parallel already chose num_chains, threads_per_chain and the
-    //    seed; here we just read them). num_chains drives both the chain-level
-    //    OpenMP fan-out and how many init states / output chains we build;
-    //    threads_per_chain is the inner factorization fan-out.
+    //    validate_parallel already validated these; here we just read them).
+    //    num_chains is how many init states / output chains we build,
+    //    chain_threads how many of them run concurrently (1 = serial), and
+    //    chol_threads the inner factorization fan-out. Both default to 1, so
+    //    parallelism is opt-in.
     ParallelConfig config;
-    config.num_chains   = Rcpp::as<int>(parallel["num_chains"]);
-    config.chol_threads = Rcpp::as<int>(parallel["threads_per_chain"]);
+    config.num_chains    = Rcpp::as<int>(parallel["num_chains"]);
+    config.chain_threads = Rcpp::as<int>(parallel["chain_threads"]);
+    config.chol_threads  = Rcpp::as<int>(parallel["chol_threads"]);
     const uint32_t user_seed = static_cast<uint32_t>(Rcpp::as<int>(parallel["seed"]));
 
     SamplerContext ctx(
@@ -210,7 +212,14 @@ Rcpp::List run_gibbs_sampler(
     uint64_t base_seed = user_seed;
     ChainRunner runner(ctx, init_states, base_seed, num_iters, num_burn_in);
 
-    Progress p(num_iters, true);
+    // The progress bar is driven only by the lead OpenMP thread (thread 0), so
+    // size it to that thread's workload. Under schedule(static) thread 0 runs
+    // ceil(num_chains / chain_threads) chains: one when every chain has its own
+    // thread, all of them when the run is serial. Chains on the other threads
+    // advance concurrently, so the lead thread's progress tracks the wall-clock.
+    const int chains_on_lead =
+        (config.num_chains + config.chain_threads - 1) / config.chain_threads;
+    Progress p(static_cast<unsigned long>(num_iters) * chains_on_lead, true);
 
     runner.configure([&](GibbsEngine& engine) {
         // mu prior: shared by the centered and ASIS updates (same mean + var).
