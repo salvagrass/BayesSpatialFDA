@@ -49,7 +49,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_BayesSpatialFDA_build_spde_matrices_cpp", (DL_FUNC) &_BayesSpatialFDA_build_spde_matrices_cpp, 2},
+    {"_BayesSpatialFDA_build_spde_matrices_cpp", (DL_FUNC) &_BayesSpatialFDA_build_spde_matrices_cpp, 3},
     {"_BayesSpatialFDA_run_gibbs_sampler", (DL_FUNC) &_BayesSpatialFDA_run_gibbs_sampler, 13},
     {NULL, NULL, 0}
 };
