@@ -1,17 +1,6 @@
 # experiments/cpp_gibbs.R
-# Main runner for the SPDE Gibbs sampler: a realistic-size synthetic problem,
-# fit through the public run_gibbs_sampler() entry point, then compared to the
-# ground truth (traces, ACF, a summary table, and spatial-field plots).
-# For a guided tour of the function's options see cpp_gibbs_specs.R.
-#
-# Runs on the installed, optimized build (library()), not devtools::load_all()
-# (much slower). After editing C++/R, reinstall and restart R before re-running:
-#devtools::document(); devtools::install()   # then restart R
-if (!requireNamespace("BayesSpatialFDA", quietly = TRUE))
-  stop("BayesSpatialFDA is not installed. Run devtools::install() first; this ",
-       "script uses the optimized installed build, not devtools::load_all().",
-       call. = FALSE)
-library(BayesSpatialFDA)
+
+devtools::load_all()
 library(coda)
 library(fmesher)
 library(Matrix)
@@ -106,17 +95,23 @@ C_vec <- as.numeric(Matrix::diag(matrices$C))
 record_full <- list(
   "sigma2",
   "theta",
-  list(target = "mu",   thin = 100L),
+  list(target = "mu", thin = 100L),
   list(target = "beta", thin = 150L)
 )
 
 # PC prior on the SPDE hyperparameters, calibrated from tail statements: range
 # unlikely (5%) below 1, anisotropy ratio unlikely (5%) above 5, marginal sd
 # unlikely (5%) above 3. pc_calibrate_all() returns the rates named for priors$theta.
-pc_rates <- pc_calibrate_all(
-  a0     = 5,           alpha_v     = 0.05,  # anisotropy ratio exp(||v||)
-  kappa0 = sqrt(8) / 1, alpha_rho   = 0.05,  # range rho = sqrt(8)/kappa, rho0 = 1
-  sigma0 = 3,           alpha_sigma = 0.05   # marginal sd of sigma_beta
+pc_priors <- c(
+  type = "pc",
+  pc_calibrate_all(
+    a0 = 5,
+    alpha_v = 0.05, # anisotropy ratio exp(||v||)
+    kappa0 = sqrt(8) / 1,
+    alpha_rho = 0.05, # range rho = sqrt(8)/kappa, rho0 = 1
+    sigma0 = 3,
+    alpha_sigma = 0.05 # marginal sd of sigma_beta
+  )
 )
 
 # 3 chains for the diagnostics; threads sized for a 16-core machine (3 x 5 = 15).
@@ -131,12 +126,17 @@ t_start <- proc.time()
 # parallel specs, then calls the C++ sampler. The proposal is left at its
 # default (adaptive Haario).
 fit <- run_gibbs_sampler(
-  Phi, Y_mat, Gx, Gy, Gxy, C_vec,
+  Phi,
+  Y_mat,
+  Gx,
+  Gy,
+  Gxy,
+  C_vec,
   num_iters = num_iteration,
   num_burn_in = num_burn_in,
   num_chains = num_chains,
   record = record_full,
-  priors = list(theta = c(list(type = "pc"), pc_rates)),
+  priors = list(theta = pc_priors),
   parallel = list(chain_threads = 3L, chol_threads = 5L)
 )
 
