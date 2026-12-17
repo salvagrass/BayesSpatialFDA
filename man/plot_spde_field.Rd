@@ -8,7 +8,10 @@ plot_spde_field(
   mesh,
   beta_vector,
   main_title = "Spatial Field",
-  resolution = 100
+  resolution = 100,
+  xlim = c(0, 10),
+  ylim = c(0, 10),
+  zlim = NULL
 )
 }
 \arguments{
@@ -22,6 +25,12 @@ Default is \code{"Spatial Field"}.}
 
 \item{resolution}{Integer. Resolution of the interpolation grid
 (\verb{resolution x resolution}). Default is \code{100}.}
+
+\item{xlim, ylim}{Numeric length-2 vectors giving the plotting window.
+Default is \code{c(0, 10)}.}
+
+\item{zlim}{Numeric length-2 vector for the colour-scale limits, or \code{NULL}
+(the default) to use the range of the plotted values.}
 }
 \value{
 Invisibly, a list with the pixel centres \code{x}, \code{y} and the matrix \code{z}
