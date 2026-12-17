@@ -39,7 +39,7 @@ void MuCenteredStep::batch_matrix(
         return;
 
     // Computing the posterior Q_mu matrix
-    matrix = ctx.num_years * mem.Q_curr + prec_prior * ctx.Identity_V;
+    matrix = ctx.num_years * mem.Q_curr + prec_prior;
 
     fact.submit_matrix(solver, matrix);
 }
@@ -51,7 +51,7 @@ void MuCenteredStep::execute(
 {
     // build the rhs: (1/sigma_mu^2) * mu_prior + Q(theta) * sum_i beta_i
     state.gp_mean.noalias() = mem.Q_curr * state.spatial_coeffs.rowwise().sum();
-    state.gp_mean.noalias() += prec_prior * mu_prior;
+    state.gp_mean.noalias() += prod_mu_prec;
 
     fast_sampling_GMRF(solver,state.gp_mean,mem.buffer_V,mem.rng);
 };
@@ -62,7 +62,7 @@ void AsisStep::batch_matrix(
     SamplerMemory &mem,
     Factorizer &fact)
 {
-    matrix = (ctx.num_years / state.error_variance) * ctx.PhiTPhi + prior_prec_mu * ctx.Identity_V;
+    matrix = (ctx.num_years / state.error_variance) * ctx.PhiTPhi + prec_prior;
     fact.submit_matrix(solver, matrix);
 }
 
@@ -74,7 +74,7 @@ void AsisStep::execute(
     mem.buffer_VM = state.spatial_coeffs.colwise() - state.gp_mean;
 
     state.gp_mean.noalias() = (ctx.PhiTY_sum - ctx.PhiTPhi * mem.buffer_VM.rowwise().sum())/state.error_variance;
-    state.gp_mean.noalias() += mu_prior * prior_prec_mu;
+    state.gp_mean.noalias() += prod_mu_prec;
 
     fast_sampling_GMRF(solver,state.gp_mean,mem.buffer_V,mem.rng);
     state.spatial_coeffs = mem.buffer_VM.colwise() + state.gp_mean;

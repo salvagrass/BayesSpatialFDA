@@ -75,7 +75,34 @@ C_vec <- as.numeric(Matrix::diag(matrices$C))
 cat("\n[R] Starting C++ Gibbs Engine (Sphere)...\n")
 t_start <- proc.time()
 
-fit <- .run_gibbs_sampler_cpp(
+record_full <- list(
+  "theta",
+  "sigma2",
+  list(target = "mu", thin = 100L),
+  list(target = "beta", thin = 100L)
+)
+
+Q_mu_prec <- build_precision_matrix(
+  spde_matrices = matrices,
+  kappa = 1.5,
+  sigma_beta = 30,
+  v1 = 0.7,
+  v2 = 0.0
+)
+
+
+priors <- list(
+  mu = list(mean = 15, prec = Q_mu_prec),
+  sigma2 = list(shape = 1, rate = 0.1),
+  theta = list(
+    type = "eg",
+    lambda_kappa = 0.53,
+    lambda_sigma = 1.20,
+    prec_v = 1.13
+  )
+)
+
+fit <- run_gibbs_sampler(
   Phi = Phi,
   Y = Y_mat,
   Gx = Gx,
@@ -83,7 +110,11 @@ fit <- .run_gibbs_sampler_cpp(
   Gxy = Gxy,
   C = C_vec,
   num_iters = num_iteration,
-  num_burn_in = num_burn_in
+  num_burn_in = num_burn_in,
+  record = record_full,
+  prior = priors,
+  parallel = list(chain_threads = 3L, chol_threads = 5L),
+  proposal = list(type = "haario", cov = 0.01, warmup = 1000L)
 )
 
 elapsed <- (proc.time() - t_start)[["elapsed"]]
@@ -93,7 +124,7 @@ cat(sprintf("\n[R] C++ Sampler Finished in %.2f s\n", elapsed))
 idx_check <- 200L
 
 sigma_eps_mcmc <- mcmc.list(lapply(fit, function(ch) {
-  mcmc(unlist(ch$sigma_epsilon), start = num_burn_in + 1)
+  mcmc(unlist(ch$sigma2), start = num_burn_in + 1)
 }))
 
 theta_mcmc <- mcmc.list(lapply(fit, function(ch) {

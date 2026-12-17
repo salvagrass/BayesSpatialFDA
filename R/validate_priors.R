@@ -18,7 +18,7 @@
 
 # Defaults used for any omitted component or field.
 .default_priors <- function() list(
-  mu     = list(mean = 15, var = 100),
+  mu     = list(mean = 15, prec = 1/1000),
   sigma2 = list(shape = 1, rate = 0.1),
   theta  = list(type = "eg", lambda_kappa = 0.53, lambda_sigma = 1.20,
                 prec_v = 1.13)
@@ -43,8 +43,9 @@
 
 # Component validators
 .validate_mu <- function(mu, V) {
-  .check_names(mu, c("mean", "var"), "priors$mu")
+  .check_names(mu, c("mean", "prec"), "priors$mu")
   d    <- .default_priors()$mu
+
   mean <- mu$mean %||% d$mean
   if (!is.numeric(mean) || !all(is.finite(mean)))
     stop("`priors$mu$mean` must be numeric and finite.", call. = FALSE)
@@ -53,8 +54,33 @@
   else if (length(mean) != V)
     stop("`priors$mu$mean` must have length 1 or V = ", V, ", got ",
          length(mean), ".", call. = FALSE)
-  list(mean = as.numeric(mean),
-       var  = .pos_scalar(mu$var %||% d$var, "priors$mu$var"))
+
+  prec <- mu$prec %||% d$prec
+  if (is.matrix(prec) || inherits(prec, "Matrix")) {
+    if (is.matrix(prec) && !is.numeric(prec))
+      stop("`priors$mu$prec` must be numeric.", call. = FALSE)
+    if (nrow(prec) != V || ncol(prec) != V)
+      stop("`priors$mu$prec` must be a ", V, " x ", V, " matrix, got ",
+           nrow(prec), " x ", ncol(prec), ".", call. = FALSE)
+    # Coerce to dgCMatrix (both triangles populated) for RcppEigen.
+    # Order matters: CsparseMatrix before generalMatrix avoids densifying ddiMatrix.
+    prec <- as(as(as(prec, "dMatrix"), "CsparseMatrix"), "generalMatrix")
+    prec <- Matrix::drop0(prec)
+    if (!all(is.finite(prec@x)))
+      stop("`priors$mu$prec` must contain only finite values.", call. = FALSE)
+    if (!isTRUE(Matrix::isSymmetric(prec, tol = 1e-10)))
+      stop("`priors$mu$prec` must be symmetric.", call. = FALSE)
+  } else {
+    val  <- .pos_scalar(prec, "priors$mu$prec")
+    prec <- Matrix::sparseMatrix(
+      i = seq_len(V),
+      j = seq_len(V),
+      x = rep(val, V),
+      dims = c(V, V)
+    )
+  }
+
+  list(mean = as.numeric(mean), prec = prec)
 }
 
 .validate_sigma2 <- function(s) {

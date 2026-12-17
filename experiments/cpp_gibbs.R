@@ -122,6 +122,16 @@ num_chains <- 3L
 cat("\n[R] Starting Gibbs sampler...\n")
 t_start <- proc.time()
 
+Q_mu_prec <- build_precision_matrix(
+  spde_matrices = matrices,
+  kappa = 1.5,
+  sigma_beta = 30,
+  v1 = 0.7,
+  v2 = 0.0
+)
+priors_spec = list(theta = pc_priors, mu = list(mean = 15, prec = Q_mu_prec))
+
+
 # Public entry point: validates the inputs and the record / priors / proposal /
 # parallel specs, then calls the C++ sampler. The proposal is left at its
 # default (adaptive Haario).
@@ -136,7 +146,7 @@ fit <- run_gibbs_sampler(
   num_burn_in = num_burn_in,
   num_chains = num_chains,
   record = record_full,
-  priors = list(theta = pc_priors),
+  priors = priors_spec,
   parallel = list(chain_threads = 3L, chol_threads = 5L)
 )
 

@@ -33,7 +33,7 @@ struct RecordSpec {
 // NA for it) and never read.
 struct PriorSpec {
     Eigen::VectorXd mu_mean;                 // length V (R broadcasts a scalar)
-    double          mu_var          = 0.0;
+    Eigen::SparseMatrix<double> mu_prec;
     double          sigma2_shape    = 0.0;
     double          sigma2_rate     = 0.0;
     std::string     theta_type;              // "eg" | "pc"
@@ -150,14 +150,10 @@ Rcpp::List run_gibbs_sampler(
         init_states.push_back(st);
     }
 
-    // 5. Symbolic Factorization
-    SpMat I_v(num_vertices, num_vertices);
-    I_v.setIdentity();
-
-    SpMat matrix_1ring = Gx + Gy + Gxy + I_v;
+    // 5. Creating the matrices with the relevant patterns
+    SpMat matrix_1ring = (Gx.cwiseAbs() + Gy.cwiseAbs() + Gxy.cwiseAbs());
     SpMat matrix_2ring = matrix_1ring * matrix_1ring;
-    SpMat asis_pattern = PhiTPhi + I_v;
-    SpMat mh_pattern = matrix_2ring + PhiTPhi;
+    matrix_2ring.makeCompressed();
 
     // 5b. Translate the normalized record spec (already validated in R) into
     //     plain C++ once, here on the main thread.
@@ -188,7 +184,7 @@ Rcpp::List run_gibbs_sampler(
         Rcpp::List sigma2 = priors["sigma2"];
         Rcpp::List theta  = priors["theta"];
         pr.mu_mean      = Rcpp::as<Eigen::VectorXd>(mu["mean"]);
-        pr.mu_var       = Rcpp::as<double>(mu["var"]);
+        pr.mu_prec       = Rcpp::as<Eigen::SparseMatrix<double>>(mu["prec"]);
         pr.sigma2_shape = Rcpp::as<double>(sigma2["shape"]);
         pr.sigma2_rate  = Rcpp::as<double>(sigma2["rate"]);
         pr.theta_type   = Rcpp::as<std::string>(theta["type"]);
@@ -197,6 +193,15 @@ Rcpp::List run_gibbs_sampler(
         pr.lambda_v     = Rcpp::as<double>(theta["lambda_v"]);  // NA->NaN for EG
         pr.prec_v       = Rcpp::as<double>(theta["prec_v"]);    // NA->NaN for PC
     }
+
+    // Creating the matrices for analyzing the patterns
+    SpMat mu_pattern = pr.mu_prec.cwiseAbs() + matrix_2ring;
+    SpMat asis_pattern = pr.mu_prec.cwiseAbs() + PhiTPhi.cwiseAbs();
+    SpMat mh_pattern = matrix_2ring + PhiTPhi.cwiseAbs();
+
+    mu_pattern.makeCompressed();
+    asis_pattern.makeCompressed();
+    mh_pattern.makeCompressed();
 
     // 5d. Translate the normalized proposal spec (validated in R) into plain
     //     C++ once, on the main thread, like the record and prior specs above.
@@ -223,8 +228,8 @@ Rcpp::List run_gibbs_sampler(
 
     runner.configure([&](GibbsEngine& engine) {
         // mu prior: shared by the centered and ASIS updates (same mean + var).
-        engine.add_step(std::make_unique<MuCenteredStep>(pr.mu_mean, pr.mu_var, matrix_2ring));
-        engine.add_step(std::make_unique<AsisStep>(pr.mu_mean, pr.mu_var, asis_pattern));
+        engine.add_step(std::make_unique<MuCenteredStep>(pr.mu_mean, pr.mu_prec, mu_pattern));
+        engine.add_step(std::make_unique<AsisStep>(pr.mu_mean, pr.mu_prec, asis_pattern));
 
         // theta prior: EG (exponential/Gaussian) or PC (penalized complexity).
         // The two share lambda_kappa / lambda_sigma but differ on the anisotropy

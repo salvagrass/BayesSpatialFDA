@@ -81,12 +81,10 @@ private:
 
 class MuCenteredStep : public Step{
 public:
-    using Step::Step;
-    MuCenteredStep(Eigen::VectorXd mu_prior_, double var_prior_,const SpMat& matrix_2ring) 
-    : mu_prior(mu_prior_), 
-    var_prior(var_prior_), 
-    prec_prior(1.0 / var_prior),
-    matrix(matrix_2ring){
+    MuCenteredStep(const Eigen::VectorXd& mu_prior, const SpMat& prec_prior_,const SpMat& pattern_matrix) 
+    : prod_mu_prec(prec_prior_*mu_prior), 
+    prec_prior(prec_prior_),
+    matrix(pattern_matrix){
         solver.analyzePattern(matrix);
     }
     void execute(
@@ -102,9 +100,8 @@ public:
     ) override;
 
 private:
-    Eigen::VectorXd mu_prior;
-    double var_prior;
-    double prec_prior;
+    Eigen::VectorXd prod_mu_prec;
+    SpMat prec_prior;
 
     SpMat matrix;
     Solver solver;
@@ -112,12 +109,10 @@ private:
 
 class AsisStep : public Step{
 public:
-    using Step::Step;
-    AsisStep(Eigen::VectorXd mu_prior_, double sigma_mu2_,const SpMat& matrix_1ring) 
-    : mu_prior(mu_prior_), 
-    sigma_mu2(sigma_mu2_), 
-    prior_prec_mu(1.0 / sigma_mu2_), 
-    matrix(matrix_1ring){
+    AsisStep(const Eigen::VectorXd& mu_prior, const SpMat& prec_prior_,const SpMat& pattern_matrix) 
+    : prod_mu_prec(prec_prior_*mu_prior), 
+    prec_prior(prec_prior_), 
+    matrix(pattern_matrix){
         solver.analyzePattern(matrix);
     }
     void execute(
@@ -132,9 +127,8 @@ public:
         Factorizer& factorizer
     ) override;
 private:
-    Eigen::VectorXd mu_prior;
-    double sigma_mu2;
-    double prior_prec_mu;
+    Eigen::VectorXd prod_mu_prec;
+    SpMat prec_prior;
 
     SpMat matrix;
     Solver solver;
