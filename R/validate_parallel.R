@@ -11,11 +11,11 @@
 #                   serial), so this scales sub-linearly.
 # The two levels nest, so the machine sees chain_threads * chol_threads threads.
 #
-# num_chains and chain_threads are separate because they are different kinds of
-# quantity: num_chains is a statistical choice (it changes inference and R-hat),
-# while chain_threads only changes wall-clock. Keeping them apart allows N
-# chains to run serially, or k at a time on a machine with fewer cores than
-# chains.
+# The number of chains is an argument of run_gibbs_sampler(), not a field of
+# this list: it is a statistical choice (it changes inference and R-hat), while
+# the thread counts only change wall-clock. It is passed in here to cap
+# chain_threads, which is what allows N chains to run serially, or k at a time
+# on a machine with fewer cores than chains.
 #
 # Parallelism is opt-in: both thread counts default to 1, so the default run is
 # serial, reproducible, and never oversubscribes the machine. A good allocation
@@ -34,7 +34,7 @@
 .MAX_CHOL_THREADS <- 5L
 
 .default_parallel <- function() {
-  list(num_chains = 3L, chain_threads = 1L, chol_threads = 1L, seed = 42L)
+  list(chain_threads = 1L, chol_threads = 1L, seed = 42L)
 }
 
 # Physical cores, used only to warn about oversubscription. The sampler is
@@ -58,21 +58,22 @@
 }
 
 # Public: validate and normalize the `parallel` list.
-# parallel : named list; any of num_chains / chain_threads / chol_threads / seed
-#            may be omitted. Both thread counts default to 1 (serial).
-# returns  : list(num_chains, chain_threads, chol_threads, seed), exactly what
-#            the C++ ParallelConfig and the seed need.
-validate_parallel <- function(parallel = list()) {
+# parallel   : named list; any of chain_threads / chol_threads / seed may be
+#              omitted. Both thread counts default to 1 (serial).
+# num_chains : the number of chains the run will produce, used only to cap
+#              chain_threads.
+# returns    : list(chain_threads, chol_threads, seed), exactly what the C++
+#              ParallelConfig and the seed need.
+validate_parallel <- function(parallel = list(), num_chains) {
   if (is.null(parallel)) parallel <- list()
   if (!is.list(parallel))
     stop("`parallel` must be a (possibly empty) named list.", call. = FALSE)
   .check_names(parallel,
-               c("num_chains", "chain_threads", "chol_threads", "seed"),
+               c("chain_threads", "chol_threads", "seed"),
                "parallel")
   d <- .default_parallel()
 
-  num_chains <- .pos_int(parallel$num_chains %||% d$num_chains,
-                         "parallel$num_chains")
+  num_chains <- .pos_int(num_chains, "num_chains")
   chain_threads <- .pos_int(parallel$chain_threads %||% d$chain_threads,
                             "parallel$chain_threads")
   chol_threads <- .pos_int(parallel$chol_threads %||% d$chol_threads,
@@ -87,7 +88,7 @@ validate_parallel <- function(parallel = list()) {
   # More chain threads than chains leaves threads with no chain to run.
   if (chain_threads > num_chains)
     stop("`parallel$chain_threads` (", chain_threads, ") must not exceed ",
-         "`parallel$num_chains` (", num_chains, "): a thread would have no ",
+         "`num_chains` (", num_chains, "): a thread would have no ",
          "chain to run.", call. = FALSE)
 
   # Beyond the per-sweep factorization count the extra threads would sit idle.
@@ -111,8 +112,7 @@ validate_parallel <- function(parallel = list()) {
               "contend.", call. = FALSE)
   }
 
-  list(num_chains    = num_chains,
-       chain_threads = chain_threads,
+  list(chain_threads = chain_threads,
        chol_threads  = chol_threads,
        seed          = seed)
 }

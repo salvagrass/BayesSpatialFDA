@@ -24,8 +24,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // run_gibbs_sampler
-Rcpp::List run_gibbs_sampler(const Eigen::SparseMatrix<double>& Phi, const Eigen::MatrixXd& Y, const Eigen::SparseMatrix<double>& Gx, const Eigen::SparseMatrix<double>& Gy, const Eigen::SparseMatrix<double>& Gxy, const Eigen::VectorXd& C, size_t num_iters, size_t num_burn_in, Rcpp::List spec, Rcpp::List priors, Rcpp::List proposal, Rcpp::List parallel);
-RcppExport SEXP _BayesSpatialFDA_run_gibbs_sampler(SEXP PhiSEXP, SEXP YSEXP, SEXP GxSEXP, SEXP GySEXP, SEXP GxySEXP, SEXP CSEXP, SEXP num_itersSEXP, SEXP num_burn_inSEXP, SEXP specSEXP, SEXP priorsSEXP, SEXP proposalSEXP, SEXP parallelSEXP) {
+Rcpp::List run_gibbs_sampler(const Eigen::SparseMatrix<double>& Phi, const Eigen::MatrixXd& Y, const Eigen::SparseMatrix<double>& Gx, const Eigen::SparseMatrix<double>& Gy, const Eigen::SparseMatrix<double>& Gxy, const Eigen::VectorXd& C, size_t num_iters, size_t num_burn_in, size_t num_chains, Rcpp::List spec, Rcpp::List priors, Rcpp::List proposal, Rcpp::List parallel);
+RcppExport SEXP _BayesSpatialFDA_run_gibbs_sampler(SEXP PhiSEXP, SEXP YSEXP, SEXP GxSEXP, SEXP GySEXP, SEXP GxySEXP, SEXP CSEXP, SEXP num_itersSEXP, SEXP num_burn_inSEXP, SEXP num_chainsSEXP, SEXP specSEXP, SEXP priorsSEXP, SEXP proposalSEXP, SEXP parallelSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -37,18 +37,19 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const Eigen::VectorXd& >::type C(CSEXP);
     Rcpp::traits::input_parameter< size_t >::type num_iters(num_itersSEXP);
     Rcpp::traits::input_parameter< size_t >::type num_burn_in(num_burn_inSEXP);
+    Rcpp::traits::input_parameter< size_t >::type num_chains(num_chainsSEXP);
     Rcpp::traits::input_parameter< Rcpp::List >::type spec(specSEXP);
     Rcpp::traits::input_parameter< Rcpp::List >::type priors(priorsSEXP);
     Rcpp::traits::input_parameter< Rcpp::List >::type proposal(proposalSEXP);
     Rcpp::traits::input_parameter< Rcpp::List >::type parallel(parallelSEXP);
-    rcpp_result_gen = Rcpp::wrap(run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, num_iters, num_burn_in, spec, priors, proposal, parallel));
+    rcpp_result_gen = Rcpp::wrap(run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, num_iters, num_burn_in, num_chains, spec, priors, proposal, parallel));
     return rcpp_result_gen;
 END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
     {"_BayesSpatialFDA_build_spde_matrices_cpp", (DL_FUNC) &_BayesSpatialFDA_build_spde_matrices_cpp, 2},
-    {"_BayesSpatialFDA_run_gibbs_sampler", (DL_FUNC) &_BayesSpatialFDA_run_gibbs_sampler, 12},
+    {"_BayesSpatialFDA_run_gibbs_sampler", (DL_FUNC) &_BayesSpatialFDA_run_gibbs_sampler, 13},
     {NULL, NULL, 0}
 };
 

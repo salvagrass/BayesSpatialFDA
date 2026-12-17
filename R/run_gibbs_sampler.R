@@ -15,6 +15,10 @@
 #' @param C Numeric vector of length `V` (the lumped mass / `diag(C)`).
 #' @param num_iters Total number of Gibbs sweeps (burn-in included).
 #' @param num_burn_in Number of initial sweeps treated as burn-in.
+#' @param num_chains Number of independent chains to run (default 3). A
+#'   statistical choice: more chains sharpen the convergence diagnostics
+#'   (R-hat), and each chain is seeded independently from `parallel$seed`. How
+#'   many of them run at the same time is `parallel$chain_threads`.
 #' @param record What to record, as a character vector or list of record
 #'   expressions; see `validate_record()` for the grammar (e.g. `"theta"`,
 #'   `"beta[,2]"`, `"mean(beta)"`, or `list(target = "mu", thin = 10)`). The
@@ -37,11 +41,10 @@
 #'   `num_burn_in`). See `validate_proposal()`.
 #' @param parallel Optional named list for parallel execution and
 #'   reproducibility. Parallelism is opt-in: both thread counts default to 1, so
-#'   the default run is serial. `num_chains` is the number of independent chains
-#'   produced (default 3, a statistical choice). `chain_threads` is how many of
-#'   them run concurrently (default 1, at most `num_chains`); `chol_threads` is
-#'   how many of a sweep's independent factorizations run concurrently (default
-#'   1, at most 5). The two levels nest, so the machine sees
+#'   the default run is serial. `chain_threads` is how many of the `num_chains`
+#'   chains run concurrently (default 1, at most `num_chains`); `chol_threads`
+#'   is how many of a sweep's independent factorizations run concurrently
+#'   (default 1, at most 5). The two levels nest, so the machine sees
 #'   `chain_threads * chol_threads` threads and a run that exceeds the physical
 #'   cores warns. `seed` (default 42) makes the run reproducible and is stable
 #'   across chain counts and thread counts. See `validate_parallel()`.
@@ -82,12 +85,11 @@
 #'   proposal = list(type = "haario", cov = 0.01, warmup = 200))
 #'
 #' # 4. Parallelism (opt-in; the default is serial) and reproducibility
-#' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-#'   parallel = list(num_chains = 3, chain_threads = 3, chol_threads = 2,
-#'                   seed = 123))
+#' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500, num_chains = 3,
+#'   parallel = list(chain_threads = 3, chol_threads = 2, seed = 123))
 #' # 3 chains produced but run one at a time, on a machine with few cores:
-#' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-#'   parallel = list(num_chains = 3, chain_threads = 1))
+#' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500, num_chains = 3,
+#'   parallel = list(chain_threads = 1))
 #'
 #' # 5. Record only what you need, thinned
 #' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
@@ -95,7 +97,7 @@
 #' }
 #' @export
 run_gibbs_sampler <- function(Phi, Y, Gx, Gy, Gxy, C,
-                              num_iters, num_burn_in,
+                              num_iters, num_burn_in, num_chains = 3L,
                               record = c("theta", "sigma2", "accept",
                                          "mean(beta)", "sd(beta)",
                                          "mean(mu)", "sd(mu)"),
@@ -137,6 +139,7 @@ run_gibbs_sampler <- function(Phi, Y, Gx, Gy, Gxy, C,
   if (length(num_burn_in) != 1L || is.na(num_burn_in) ||
       num_burn_in < 0L || num_burn_in >= num_iters)
     stop("num_burn_in must be a single integer in [0, num_iters).", call. = FALSE)
+  num_chains <- .pos_int(num_chains, "num_chains")
 
   # Validate and translate the record into the normalized spec.
   spec <- validate_record(record, thin = thin, dims = list(V = V, T = Tn))
@@ -147,13 +150,14 @@ run_gibbs_sampler <- function(Phi, Y, Gx, Gy, Gxy, C,
   # Validate and normalize the MH proposal (fills defaults, builds cov).
   proposal_spec <- validate_proposal(proposal, num_burn_in = num_burn_in)
 
-  # Validate and normalize parallelism / seed (splits the core budget).
-  parallel_spec <- validate_parallel(parallel)
+  # Validate and normalize the thread counts / seed (num_chains caps
+  # chain_threads).
+  parallel_spec <- validate_parallel(parallel, num_chains = num_chains)
 
   # Call the compiled multi-chain sampler.
   chains <- .run_gibbs_sampler_cpp(
-    Phi, Y, Gx, Gy, Gxy, C, num_iters, num_burn_in, spec, prior_spec,
-    proposal_spec, parallel_spec
+    Phi, Y, Gx, Gy, Gxy, C, num_iters, num_burn_in, num_chains, spec,
+    prior_spec, proposal_spec, parallel_spec
   )
 
   names(chains) <- paste0("chain", seq_along(chains))

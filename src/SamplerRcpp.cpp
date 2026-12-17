@@ -81,6 +81,7 @@ Rcpp::List run_gibbs_sampler(
     const Eigen::VectorXd& C,
     size_t num_iters,
     size_t num_burn_in,
+    size_t num_chains,
     Rcpp::List spec,
     Rcpp::List priors,
     Rcpp::List proposal,
@@ -108,12 +109,11 @@ Rcpp::List run_gibbs_sampler(
 
     // 3. Parallel configuration, from the normalized `parallel` spec (R's
     //    validate_parallel already validated these; here we just read them).
-    //    num_chains is how many init states / output chains we build,
-    //    chain_threads how many of them run concurrently (1 = serial), and
+    //    chain_threads is how many chains run concurrently (1 = serial) and
     //    chol_threads the inner factorization fan-out. Both default to 1, so
-    //    parallelism is opt-in.
+    //    parallelism is opt-in. The chain count comes from the num_chains
+    //    argument and sizes the init states, the progress bar and the output.
     ParallelConfig config;
-    config.num_chains    = Rcpp::as<int>(parallel["num_chains"]);
     config.chain_threads = Rcpp::as<int>(parallel["chain_threads"]);
     config.chol_threads  = Rcpp::as<int>(parallel["chol_threads"]);
     const uint32_t user_seed = static_cast<uint32_t>(Rcpp::as<int>(parallel["seed"]));
@@ -125,7 +125,7 @@ Rcpp::List run_gibbs_sampler(
 
     // 4. Multiple chains init states
     std::vector<ModelState> init_states;
-    init_states.reserve(config.num_chains);
+    init_states.reserve(num_chains);
 
     // Using a generator to compute different states (seeded from the user seed)
     std::mt19937 rng(user_seed);
@@ -134,7 +134,7 @@ Rcpp::List run_gibbs_sampler(
     std::uniform_real_distribution<double> runif_v(-0.7, 0.7);    // anisotropy, both directions
     std::uniform_real_distribution<double> runif_eps(0.01, 1.0);  // error variance
 
-    for (size_t c = 0; c < config.num_chains; ++c) {
+    for (size_t c = 0; c < num_chains; ++c) {
         ModelState st;
         st.spatial_coeffs = Eigen::MatrixXd::Zero(num_vertices, num_years);
         st.gp_mean = Eigen::VectorXd::Zero(num_vertices);
@@ -218,7 +218,7 @@ Rcpp::List run_gibbs_sampler(
     // thread, all of them when the run is serial. Chains on the other threads
     // advance concurrently, so the lead thread's progress tracks the wall-clock.
     const int chains_on_lead =
-        (config.num_chains + config.chain_threads - 1) / config.chain_threads;
+        (static_cast<int>(num_chains) + config.chain_threads - 1) / config.chain_threads;
     Progress p(static_cast<unsigned long>(num_iters) * chains_on_lead, true);
 
     runner.configure([&](GibbsEngine& engine) {
@@ -288,8 +288,8 @@ Rcpp::List run_gibbs_sampler(
     //    -> list of vectors, matrix trace -> list of matrices, and a reducer
     //    (mean/sd) -> a single summary matrix.
     const int n_rec = static_cast<int>(specs.size());
-    Rcpp::List r_chains(config.num_chains);
-    for (size_t i = 0; i < config.num_chains; ++i) {
+    Rcpp::List r_chains(static_cast<int>(num_chains));
+    for (size_t i = 0; i < num_chains; ++i) {
         Rcpp::List chain(n_rec);
         Rcpp::CharacterVector chain_names(n_rec);
         for (int j = 0; j < n_rec; ++j) {

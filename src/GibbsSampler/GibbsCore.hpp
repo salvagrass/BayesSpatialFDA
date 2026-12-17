@@ -74,7 +74,7 @@ public:
         size_t num_iter_,
         size_t num_burn_in_)
         : context(context_), num_iter(num_iter_),num_burn_in(num_burn_in_),
-        num_chains(context.config.num_chains),num_threads(context.config.chain_threads){
+        num_chains(init_states.size()),num_threads(context.config.chain_threads){
             engines.reserve(num_chains);
             // Constructing the engines
             const uint32_t lo = static_cast<uint32_t>(base_seed);
@@ -115,6 +115,7 @@ private:
     const SamplerContext &context;
     const size_t num_iter;
     const size_t num_burn_in;
+    // One engine per init state, so the chain count follows the states given.
     const size_t num_chains;
     const size_t num_threads;
     VecEngines engines;

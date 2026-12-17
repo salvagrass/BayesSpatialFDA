@@ -13,6 +13,7 @@ run_gibbs_sampler(
   C,
   num_iters,
   num_burn_in,
+  num_chains = 3L,
   record = c("theta", "sigma2", "accept", "mean(beta)", "sd(beta)", "mean(mu)", "sd(mu)"),
   thin = 1L,
   priors = list(),
@@ -32,6 +33,11 @@ run_gibbs_sampler(
 \item{num_iters}{Total number of Gibbs sweeps (burn-in included).}
 
 \item{num_burn_in}{Number of initial sweeps treated as burn-in.}
+
+\item{num_chains}{Number of independent chains to run (default 3). A
+statistical choice: more chains sharpen the convergence diagnostics
+(R-hat), and each chain is seeded independently from \code{parallel$seed}. How
+many of them run at the same time is \code{parallel$chain_threads}.}
 
 \item{record}{What to record, as a character vector or list of record
 expressions; see \code{validate_record()} for the grammar (e.g. \code{"theta"},
@@ -59,11 +65,10 @@ initial sweeps run with a fixed proposal before adaptation (below
 
 \item{parallel}{Optional named list for parallel execution and
 reproducibility. Parallelism is opt-in: both thread counts default to 1, so
-the default run is serial. \code{num_chains} is the number of independent chains
-produced (default 3, a statistical choice). \code{chain_threads} is how many of
-them run concurrently (default 1, at most \code{num_chains}); \code{chol_threads} is
-how many of a sweep's independent factorizations run concurrently (default
-1, at most 5). The two levels nest, so the machine sees
+the default run is serial. \code{chain_threads} is how many of the \code{num_chains}
+chains run concurrently (default 1, at most \code{num_chains}); \code{chol_threads}
+is how many of a sweep's independent factorizations run concurrently
+(default 1, at most 5). The two levels nest, so the machine sees
 \code{chain_threads * chol_threads} threads and a run that exceeds the physical
 cores warns. \code{seed} (default 42) makes the run reproducible and is stable
 across chain counts and thread counts. See \code{validate_parallel()}.}
@@ -116,12 +121,11 @@ fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
   proposal = list(type = "haario", cov = 0.01, warmup = 200))
 
 # 4. Parallelism (opt-in; the default is serial) and reproducibility
-fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-  parallel = list(num_chains = 3, chain_threads = 3, chol_threads = 2,
-                  seed = 123))
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500, num_chains = 3,
+  parallel = list(chain_threads = 3, chol_threads = 2, seed = 123))
 # 3 chains produced but run one at a time, on a machine with few cores:
-fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-  parallel = list(num_chains = 3, chain_threads = 1))
+fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500, num_chains = 3,
+  parallel = list(chain_threads = 1))
 
 # 5. Record only what you need, thinned
 fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
