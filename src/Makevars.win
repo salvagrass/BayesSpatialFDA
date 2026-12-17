@@ -4,8 +4,15 @@ CXX_STD = CXX17
 # Include path
 PKG_CPPFLAGS = -I../inst/include/
 
-# Compilation Flags (OpenMP + silenziamento warning Eigen)
-PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) -Wno-ignored-attributes
+# Force an optimized build for every build method. R appends $(CXXFLAGS) after
+# $(PKG_CXXFLAGS), so setting CXXFLAGS here (not PKG_CXXFLAGS) overrides R's
+# default and the -O0 that devtools::load_all() would otherwise inject.
+# -march=native tunes for the build machine (non-portable .dll).
+CXXFLAGS = -O3 -g -fno-omit-frame-pointer -march=native
+
+# OpenMP; Eigen asserts off; silence Eigen attribute warnings. -Wa,-mbig-obj is
+# required on Windows: PlanarAssembler.o exceeds the COFF section limit without it.
+PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) -DEIGEN_NO_DEBUG -Wno-ignored-attributes -Wa,-mbig-obj
 
 # Linking Libraries (OpenMP + Linear Algebra)
 PKG_LIBS = $(SHLIB_OPENMP_CXXFLAGS) $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS)
@@ -17,4 +24,4 @@ OBJECTS = $(SOURCES:.cpp=.o)
 all: $(SHLIB)
 
 clean:
-    rm -f $(OBJECTS) *.dll $(SHLIB)
+	rm -f $(OBJECTS) *.dll $(SHLIB)

@@ -73,8 +73,8 @@ public:
         uint64_t base_seed,
         size_t num_iter_,
         size_t num_burn_in_)
-        : context(context_), num_iter(num_iter_),num_burn_in(num_burn_in_), 
-        num_chains(context.config.num_chains),num_threads(context.config.num_chains){
+        : context(context_), num_iter(num_iter_),num_burn_in(num_burn_in_),
+        num_chains(init_states.size()),num_threads(context.config.chain_threads){
             engines.reserve(num_chains);
             // Constructing the engines
             const uint32_t lo = static_cast<uint32_t>(base_seed);
@@ -96,6 +96,10 @@ public:
         
         std::vector<ChainOutput> outs(num_chains);
 
+        // All num_chains chains are run, but only num_threads (= chain_threads)
+        // of them at a time; num_threads == 1 runs them serially. Chain results
+        // do not depend on the scheduling: each engine holds its own state and
+        // was seeded from base_seed and its index.
         #pragma omp parallel for num_threads(num_threads) if (num_threads > 1) schedule(static)
         for(size_t i = 0;i<num_chains;i++)
             outs[i] = engines[i]->run();
@@ -111,6 +115,7 @@ private:
     const SamplerContext &context;
     const size_t num_iter;
     const size_t num_burn_in;
+    // One engine per init state, so the chain count follows the states given.
     const size_t num_chains;
     const size_t num_threads;
     VecEngines engines;
