@@ -2,10 +2,11 @@
 CXX_STD = CXX17
 
 # Include path
-PKG_CPPFLAGS = -I../inst/include/ 
+PKG_CPPFLAGS = -I../inst/include/
 
-# Compilation Flags 
-CXXFLAGS = -O3 -g -fno-omit-frame-pointer -march=native - DNDEBUG
+# Force an optimized build even under devtools::load_all() (CXX_STD=CXX17 uses CXX17FLAGS)
+CXX17FLAGS = -O3 -g -fno-omit-frame-pointer -march=native -DNDEBUG
+CXXFLAGS   = $(CXX17FLAGS)
 PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) -DEIGEN_NO_DEBUG -Wno-ignored-attributes
 
 # Linking Libraries (OpenMP + Linear Algebra)
