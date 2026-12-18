@@ -1,5 +1,4 @@
-# experiments/pc_gibbs/test_rcpp_sampler.R
-# Main runner per il Gibbs Sampler SPDE chiamando il backend C++ via Rcpp
+# experiments/cpp_gibbs.R
 
 devtools::load_all()
 library(coda)
@@ -91,22 +90,69 @@ Gy <- as(matrices$K22, "dgCMatrix")
 Gxy <- as(matrices$K12, "dgCMatrix")
 C_vec <- as.numeric(Matrix::diag(matrices$C))
 
-cat("\n[R] Starting C++ Gibbs Engine...\n")
+# Record spec: mu and beta are large and thinned; sigma2 and theta are small and
+# kept every post-burn-in sweep.
+record_full <- list(
+  "sigma2",
+  "theta",
+  list(target = "mu", thin = 100L),
+  list(target = "beta", thin = 150L)
+)
+
+# PC prior on the SPDE hyperparameters, calibrated from tail statements: range
+# unlikely (5%) below 1, anisotropy ratio unlikely (5%) above 5, marginal sd
+# unlikely (5%) above 3. pc_calibrate_all() returns the rates named for priors$theta.
+pc_priors <- c(
+  type = "pc",
+  pc_calibrate_all(
+    a0 = 5,
+    alpha_v = 0.05, # anisotropy ratio exp(||v||)
+    kappa0 = sqrt(8) / 1,
+    alpha_rho = 0.05, # range rho = sqrt(8)/kappa, rho0 = 1
+    sigma0 = 3,
+    alpha_sigma = 0.05 # marginal sd of sigma_beta
+  )
+)
+
+# 3 chains for the diagnostics; threads sized for a 16-core machine (3 x 5 = 15).
+# On fewer cores this warns about oversubscription and still runs, just slower:
+# lower chol_threads to keep chain_threads x chol_threads under the core count.
+num_chains <- 3L
+
+cat("\n[R] Starting Gibbs sampler...\n")
 t_start <- proc.time()
 
-fit <- .run_gibbs_sampler_cpp(
-  Phi = Phi,
-  Y = Y_mat,
-  Gx = Gx,
-  Gy = Gy,
-  Gxy = Gxy,
-  C = C_vec,
+Q_mu_prec <- build_precision_matrix(
+  spde_matrices = matrices,
+  kappa = 1.5,
+  sigma_beta = 30,
+  v1 = 0.7,
+  v2 = 0.0
+)
+priors_spec = list(theta = pc_priors, mu = list(mean = 15, prec = Q_mu_prec))
+
+
+# Public entry point: validates the inputs and the record / priors / proposal /
+# parallel specs, then calls the C++ sampler. The proposal is left at its
+# default (adaptive Haario).
+fit <- run_gibbs_sampler(
+  Phi,
+  Y_mat,
+  Gx,
+  Gy,
+  Gxy,
+  C_vec,
   num_iters = num_iteration,
-  num_burn_in = num_burn_in
+  num_burn_in = num_burn_in,
+  num_chains = num_chains,
+  record = record_full,
+  priors = priors_spec,
+  parallel = list(chain_threads = 3L, chol_threads = 5L)
 )
 
 elapsed <- (proc.time() - t_start)[["elapsed"]]
-cat(sprintf("\n[R] C++ Sampler Finished in %.2f s\n", elapsed))
+cat(sprintf("\n[R] Sampler finished in %.2f s\n", elapsed))
+
 # -----------------------------------------------------------------------------
 # 4. ANALISI E PLOT CON CODA E GROUND TRUTH (MULTI-CHAIN)
 # -----------------------------------------------------------------------------
@@ -115,7 +161,7 @@ num_chains <- length(fit)
 
 # Estrazione catene scalari e vettoriali base
 sigma_eps_chains <- lapply(fit, function(chain) {
-  mcmc(unlist(chain$sigma_epsilon), start = num_burn_in + 1)
+  mcmc(unlist(chain$sigma2), start = num_burn_in + 1)
 })
 sigma_eps_mcmc <- mcmc.list(sigma_eps_chains)
 
@@ -166,6 +212,13 @@ for (i in 1:4) {
 }
 par(mfrow = c(1, 1))
 
+# --- 1b. Autocorrelazione (ACF) ---
+# Only sigma2 and theta, kept every sweep; mu and beta are thinned, so their ACF
+# is not on the native lag scale.
+cat("\nGenerazione ACF per sigma_eps e iperparametri...\n")
+print(acfplot(sigma_eps_mcmc, main = expression("ACF - " * sigma[epsilon]^2)))
+print(acfplot(theta_mcmc, main = "ACF - iperparametri", aspect = "fill"))
+
 # --- 2. Tabella Riassuntiva (Mean, Vero, 95% CI) ---
 cat("\n======================================================\n")
 cat("      CONFRONTO STIME VS GROUND TRUTH\n")
@@ -195,8 +248,8 @@ summary_table <- data.frame(
     truth$sigma_beta,
     truth$v1,
     truth$v2,
-    sim_data$mu_true[1500],
-    true_beta_mat[1500, 1]
+    sim_data$mu_true[200],
+    true_beta_mat[200, 1]
   ),
   Mean = unname(c(mean(se_arr), colMeans(th_arr), mean(mu_arr), mean(be_arr))),
   CI_2.5 = unname(c(

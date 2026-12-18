@@ -1,0 +1,1215 @@
+---
+title: "Misspecification Tests: Diagnostics of the C++ Gibbs Sampler"
+output:
+  pdf_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 8,
+  fig.height = 5,
+  out.width = "100%",
+  fig.align = "center",
+  dev = "png", # plots with many points stay light as images
+  dpi = 150
+)
+# The .Rmd lives in docs/, so the package root is one level up
+devtools::load_all("..")
+library(coda)
+library(fmesher)
+library(Matrix)
+library(ggplot2)
+library(patchwork)
+```
+
+# Model and assumptions
+
+For each year $t = 1, \dots, M$ the model describes the observations as
+
+$$
+Y_t = \Phi(\mu + \tilde\beta_t) + \varepsilon_t, \qquad
+\tilde\beta_t \overset{\text{iid}}{\sim} \mathcal{N}\big(0, Q(\theta)^{-1}\big), \qquad
+\varepsilon_t \sim \mathcal{N}(0, \sigma^2_\varepsilon I),
+$$
+
+with $\mu$ the long-term mean field, $\tilde\beta_t$ the anomaly of year $t$,
+$Q(\theta)$ the anisotropic SPDE precision with
+$\theta = (\kappa, \sigma_\beta, v_1, v_2)$, and $\Phi$ the projection from the
+mesh vertices to the observation locations.
+
+Each test generates data that break one assumption of the model, fits the model
+to them, and compares the diagnostics with those of a control, whose data follow
+every assumption:
+
+* **Smoothness.** The SPDE with $\alpha = 2$ fixes the Matern smoothness at
+  $\nu = 1$; the data have $\nu = 0.5$ (a rougher field).
+* **Independent years.** The anomalies are independent given $\mu$; the data
+  have AR(1) dependence between years, $\rho = 0.6$.
+* **Stationary variance.** $\sigma_\beta$ is the same everywhere; in the data it
+  grows by a factor 3 from the left to the right edge of the domain.
+* **Constant noise variance.** $\sigma_\varepsilon$ is the same everywhere; in
+  the data it grows by a factor 5 from left to right.
+
+All scenarios use the same seed, so each test and its control are built from the
+same random numbers: the broken assumption is the only difference between them.
+
+# Setup
+
+Domain, mesh and observation locations, the same for every scenario: a
+$10 \times 10$ square, $M = 25$ years as in the real data, and a regular
+$100 \times 100$ grid of observation locations as in the real gridded data.
+
+```{r mesh}
+seed <- 1L
+num_iterations <- 5000L
+num_burn_in <- 1500L
+
+dom_length <- 10
+mesh <- fm_mesh_2d(
+  loc.domain = rbind(c(0, 0), c(0, dom_length), c(dom_length, 0),
+                     c(dom_length, dom_length)),
+  max.edge = c(0.65, 2.2),
+  offset = c(0.3, 2.5),
+  cutoff = 0.4
+)
+M <- 25L
+grid_1d <- seq(dom_length / 200, dom_length - dom_length / 200, length.out = 100)
+loc_obs <- as.matrix(expand.grid(x = grid_1d, y = grid_1d))
+
+matrices <- build_spde_matrices(mesh, manifold = "planar")
+cat("V =", mesh$n, "| M =", M, "| N =", nrow(loc_obs), "\n")
+```
+
+True values and arguments shared by all generators. The prior mean of $\mu$ is
+fixed at 15 in the C++ sampler, so the data are generated around 15. For the
+misspecified data these values are references: for example, under the
+non-stationary scenario $\sigma_\beta = 1$ is the geometric mean over the domain.
+
+```{r truth}
+truth <- list(kappa = 1.8, sigma_beta = 1.0, v1 = 0.5, v2 = 0.4, sigma_e = 0.25)
+
+common_args <- list(
+  mesh = mesh, num_year = M, mu_prior_mean = 15.0, Q_mu = 1,
+  kappa = truth$kappa, sigma_beta = truth$sigma_beta,
+  v1 = truth$v1, v2 = truth$v2, sigma_e = truth$sigma_e,
+  locs = loc_obs, seed = seed
+)
+
+# Smooth gradient along x: `ratio` between the right and left edges, geometric
+# mean `value` over the domain (constant outside it)
+x_gradient <- function(value, ratio) {
+  function(loc) value * ratio^(pmin(pmax(loc[, 1] / dom_length, 0), 1) - 0.5)
+}
+```
+
+The scenarios: a generator, the arguments that differ from `common_args`, the
+control it is compared with, and a short name for the plots. The Matern test
+has its own control (Matern, $\nu = 1$): with the same seed, the dense Matern
+generator draws a different field than `generate_toy_data()`.
+
+```{r scenarios}
+scenarios <- list(
+  control = list(
+    label = "Control", short = "Control", control = "-",
+    gen = generate_toy_data, extra = list()
+  ),
+  matern_nu1 = list(
+    label = "Control (Matern, nu = 1)", short = "Matern nu = 1", control = "-",
+    gen = generate_toy_data_matern, extra = list(nu = 1)
+  ),
+  matern_nu05 = list(
+    label = "Smoothness: Matern, nu = 0.5", short = "Matern nu = 0.5",
+    control = "matern_nu1",
+    gen = generate_toy_data_matern, extra = list(nu = 0.5)
+  ),
+  ar1_06 = list(
+    label = "Year dependence: AR(1), rho = 0.6", short = "AR(1)",
+    control = "control",
+    gen = generate_toy_data_ar1, extra = list(rho = 0.6)
+  ),
+  nonstat_3 = list(
+    label = "Non-stationary variance: sigma_beta x3", short = "Non-stationary",
+    control = "control",
+    gen = generate_toy_data_nonstationary,
+    extra = list(sigma_beta = x_gradient(truth$sigma_beta, 3))
+  ),
+  hetero_5 = list(
+    label = "Heteroscedastic noise: sigma_e x5", short = "Heteroscedastic",
+    control = "control",
+    gen = generate_toy_data_obs_noise,
+    extra = list(sigma_e = x_gradient(truth$sigma_e, 5))
+  )
+)
+```
+
+## Helper functions
+
+The functions that convert the output of the sampler and draw the plots and
+tables are defined in a hidden chunk; their code is printed in the Appendix.
+
+```{r helpers, echo = FALSE}
+# Helper functions of the report. They use the packages loaded in the setup
+# chunk and the objects of the Setup section (mesh, dom_length, truth,
+# num_burn_in).
+
+# ---- Sampler output ---------------------------------------------------------
+
+# Converts the output of .run_gibbs_sampler_cpp() (one list per chain). The
+# sampler records the hyperparameters at every post burn-in iteration and mu
+# every `mu_thin` iterations, but beta at other iterations, so at every
+# iteration where mu was saved beta is drawn from its Gaussian full conditional
+# (composition sampling):
+#   beta_t | rest ~ N(Q_post^-1 (Q mu + Phi' Y_t / sigma^2_e), Q_post^-1),
+#   Q_post = Q(theta) + Phi' Phi / sigma^2_e.
+# Returns hyper (one draws x 5 matrix per chain), beta_samples (V x M x S, with
+# beta_t = mu + beta_tilde_t), mu_samples (V x S), draw_chain, draw_iter and
+# the post burn-in acceptance rate of each chain.
+cpp_fit_to_diagnostics <- function(fit, Y_mat, Phi, matrices, num_burn_in,
+                                   mu_thin = 100L, seed = 1L) {
+  n_chains <- length(fit)
+  hyper <- lapply(fit, function(chain) {
+    draws <- cbind(unlist(chain$sigma_epsilon), do.call(rbind, chain$theta))
+    colnames(draws) <- c("sigma^2_e", "kappa", "sigma_beta", "v1", "v2")
+    draws
+  })
+  num_saved <- nrow(hyper[[1]])
+
+  # mu was saved at the post burn-in draws 1, 1 + mu_thin, 1 + 2 * mu_thin, ...
+  mu_list <- lapply(fit, function(chain) do.call(cbind, chain$mu)) # V x n_mu
+  n_mu <- ncol(mu_list[[1]])
+  if (n_mu != (num_saved - 1L) %/% mu_thin + 1L) {
+    stop("The number of saved mu draws does not match mu_thin: ",
+         "check the mu recorder in src/SamplerRcpp.cpp")
+  }
+  mu_pos <- 1L + (seq_len(n_mu) - 1L) * mu_thin
+
+  V <- nrow(mu_list[[1]])
+  Y_mat <- as.matrix(Y_mat)
+  n_years <- ncol(Y_mat)
+  S <- n_chains * n_mu
+
+  # Keep the global random state unchanged
+  had_seed <- exists(".Random.seed", envir = globalenv())
+  if (had_seed) old_seed <- get(".Random.seed", envir = globalenv())
+  on.exit({
+    if (had_seed) {
+      assign(".Random.seed", old_seed, envir = globalenv())
+    } else if (exists(".Random.seed", envir = globalenv())) {
+      rm(".Random.seed", envir = globalenv())
+    }
+  }, add = TRUE)
+  set.seed(seed)
+
+  PhiT <- Matrix::t(Phi)
+  PtP <- PhiT %*% Phi
+  PtY <- as.matrix(PhiT %*% Y_mat)
+  beta_samples <- array(NA_real_, dim = c(V, n_years, S))
+  mu_samples <- matrix(NA_real_, nrow = V, ncol = S)
+  draw_chain <- rep(seq_len(n_chains), each = n_mu)
+  draw_iter <- rep(num_burn_in + mu_pos, times = n_chains)
+  chol_factor <- NULL
+
+  for (s in seq_len(S)) {
+    k <- (s - 1L) %% n_mu + 1L
+    th <- hyper[[draw_chain[s]]][mu_pos[k], ]
+    mu <- mu_list[[draw_chain[s]]][, k]
+    sigma2 <- th[["sigma^2_e"]]
+
+    Q <- build_precision_matrix(matrices, th[["kappa"]], th[["sigma_beta"]],
+                                th[["v1"]], th[["v2"]])
+    Q_post <- Matrix::forceSymmetric(Q + PtP / sigma2)
+
+    # Reuse the symbolic factorization when the sparsity pattern allows it
+    chol_factor <- if (is.null(chol_factor)) {
+      Matrix::Cholesky(Q_post, LDL = FALSE)
+    } else {
+      tryCatch(
+        Matrix::update(chol_factor, Q_post),
+        error = function(e) Matrix::Cholesky(Q_post, LDL = FALSE)
+      )
+    }
+
+    b_post <- PtY / sigma2 + as.vector(Q %*% mu)
+    post_mean <- as.matrix(Matrix::solve(chol_factor, b_post, system = "A"))
+
+    # Q_post = P' L L' P  =>  P' L'^-1 z ~ N(0, Q_post^-1)
+    z <- matrix(rnorm(V * n_years), nrow = V, ncol = n_years)
+    deviation <- Matrix::solve(
+      chol_factor,
+      Matrix::solve(chol_factor, z, system = "Lt"),
+      system = "Pt"
+    )
+    beta_samples[, , s] <- post_mean + as.matrix(deviation)
+    mu_samples[, s] <- mu
+  }
+
+  list(
+    hyper = hyper,
+    beta_samples = beta_samples,
+    mu_samples = mu_samples,
+    draw_chain = draw_chain,
+    draw_iter = draw_iter,
+    acceptance_rate = vapply(
+      fit,
+      function(chain) mean(utils::tail(chain$theta_accept, num_saved)),
+      numeric(1)
+    )
+  )
+}
+
+# Posterior mean and sd of the anomaly beta_t - mu (V x M matrices)
+summarize_anomaly <- function(res) {
+  dims <- dim(res$beta_samples)
+  anomaly_mean <- matrix(NA_real_, dims[1], dims[2])
+  anomaly_sd <- matrix(NA_real_, dims[1], dims[2])
+  for (t in seq_len(dims[2])) {
+    draws_t <- res$beta_samples[, t, ] - res$mu_samples
+    anomaly_mean[, t] <- rowMeans(draws_t)
+    anomaly_sd[, t] <- apply(draws_t, 1, sd)
+  }
+  list(mean = anomaly_mean, sd = anomaly_sd)
+}
+
+# True anomaly beta_t - mu at the vertices (V x M)
+get_true_anomaly <- function(sim_data) {
+  sim_data$beta_mat - sim_data$mu_true
+}
+
+# Errors and posterior sd of mu (one value per vertex) and of the period
+# anomaly, beta_t minus the mean of the years (V x M), and the vertices with data
+posterior_quantities <- function(run) {
+  res <- run$res
+  sim_data <- run$sim_data
+  beta_bar <- apply(res$beta_samples, c(1, 3), mean) # per draw, mean over years
+  true_period <- sim_data$beta_mat - rowMeans(sim_data$beta_mat)
+  period_error <- matrix(NA_real_, nrow(true_period), ncol(true_period))
+  period_sd <- period_error
+  for (t in seq_len(ncol(true_period))) {
+    draws_t <- res$beta_samples[, t, ] - beta_bar
+    period_error[, t] <- rowMeans(draws_t) - true_period[, t]
+    period_sd[, t] <- apply(draws_t, 1, sd)
+  }
+  list(
+    has_data = Matrix::colSums(sim_data$Phi) > 0,
+    mu = list(
+      error = rowMeans(res$mu_samples) - sim_data$mu_true,
+      sd = apply(res$mu_samples, 1, sd)
+    ),
+    period = list(error = period_error, sd = period_sd)
+  )
+}
+
+# Actual error / claimed uncertainty: about 1 when the posterior sd is honest
+calibration_ratio <- function(error, sd) {
+  sqrt(mean(error^2)) / sqrt(mean(sd^2))
+}
+
+# Centre of the strip (equal widths along x over the domain) of each x value
+x_strip <- function(x, n_strips = 5L) {
+  breaks <- seq(0, dom_length, length.out = n_strips + 1L)
+  centres <- (utils::head(breaks, -1) + utils::tail(breaks, -1)) / 2
+  centres[findInterval(x, breaks, all.inside = TRUE)]
+}
+
+# ---- Plot style ---------------------------------------------------------------
+
+diag_theme <- function(base_size = 11) {
+  theme_bw(base_size = base_size) +
+    theme(
+      plot.title = element_text(face = "bold"),
+      strip.text = element_text(face = "bold"),
+      strip.background = element_rect(fill = "grey92", colour = NA),
+      panel.grid.minor = element_blank()
+    )
+}
+
+# Colours of a control and of its test in the targeted checks
+pair_colours <- function(control, run) {
+  stats::setNames(c("grey40", "#D55E00"), c(control$short, run$short))
+}
+
+# ---- Sampler diagnostics -------------------------------------------------------
+
+# Hyperparameter draws on the scale of the Metropolis step, as a coda mcmc.list
+get_hyper_mcmc <- function(res) {
+  coda::mcmc.list(lapply(res$hyper, function(draws) {
+    coda::mcmc(cbind(
+      "log sigma^2_e" = log(draws[, "sigma^2_e"]),
+      "log kappa" = log(draws[, "kappa"]),
+      "log sigma_beta" = log(draws[, "sigma_beta"]),
+      "v1" = draws[, "v1"],
+      "v2" = draws[, "v2"]
+    ))
+  }))
+}
+
+# Trace plots of the hyperparameters by chain, reference values in red. Chains
+# that overlap and wander around the same values are a sign of convergence.
+plot_mcmc_traces <- function(res) {
+  param_names <- colnames(res$hyper[[1]])
+  trace_df <- do.call(rbind, lapply(seq_along(res$hyper), function(c) {
+    draws <- res$hyper[[c]]
+    data.frame(
+      chain = c,
+      iteration = num_burn_in + rep(seq_len(nrow(draws)), times = ncol(draws)),
+      parameter = rep(param_names, each = nrow(draws)),
+      value = as.vector(draws)
+    )
+  }))
+  trace_df$parameter <- factor(trace_df$parameter, levels = param_names)
+  trace_df$chain <- factor(trace_df$chain)
+  ref_df <- data.frame(
+    parameter = factor(param_names, levels = param_names),
+    reference = c(truth$sigma_e^2, truth$kappa, truth$sigma_beta,
+                  truth$v1, truth$v2)
+  )
+
+  p <- ggplot(trace_df, aes(x = iteration, y = value, colour = chain)) +
+    geom_line(linewidth = 0.25, alpha = 0.8) +
+    geom_hline(data = ref_df, aes(yintercept = reference),
+               colour = "firebrick", linewidth = 0.8) +
+    facet_wrap(~parameter, scales = "free_y", ncol = 3) +
+    scale_colour_brewer(palette = "Dark2") +
+    labs(
+      title = "MCMC traces (post burn-in)",
+      subtitle = paste("Red: reference value",
+                       "(the true value when the data follow the model)"),
+      x = "Iteration", y = NULL, colour = "Chain"
+    ) +
+    diag_theme()
+  print(p)
+  invisible(p)
+}
+
+# ACF by chain (plot), and effective sample size and R-hat (table). The ESS is
+# summed over the chains; R-hat compares the variance between chains with the
+# variance within chains (coda::gelman.diag).
+plot_mcmc_acf_ess <- function(res, lag_max = 60L) {
+  hyper_mcmc <- get_hyper_mcmc(res)
+  param_names <- coda::varnames(hyper_mcmc)
+
+  acf_df <- do.call(rbind, lapply(seq_along(hyper_mcmc), function(c) {
+    do.call(rbind, lapply(param_names, function(nm) {
+      a <- stats::acf(as.vector(hyper_mcmc[[c]][, nm]), lag.max = lag_max,
+                      plot = FALSE)
+      data.frame(chain = c, parameter = nm, lag = as.vector(a$lag),
+                 acf = as.vector(a$acf))
+    }))
+  }))
+  acf_df$parameter <- factor(acf_df$parameter, levels = param_names)
+  acf_df$chain <- factor(acf_df$chain)
+  conf_band <- stats::qnorm(0.975) / sqrt(coda::niter(hyper_mcmc))
+
+  p <- ggplot(acf_df, aes(x = lag, y = acf, colour = chain)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_hline(yintercept = c(-conf_band, conf_band), linetype = "dashed",
+               colour = "steelblue") +
+    geom_line(linewidth = 0.5) +
+    facet_wrap(~parameter, ncol = 3) +
+    scale_colour_brewer(palette = "Dark2") +
+    coord_cartesian(ylim = c(min(-0.2, min(acf_df$acf)), 1)) +
+    labs(
+      title = "Autocorrelation by chain (post burn-in)",
+      subtitle = "Dashed blue: 95% band for zero autocorrelation",
+      x = "Lag", y = "ACF", colour = "Chain"
+    ) +
+    diag_theme()
+  print(p)
+
+  rhat <- coda::gelman.diag(hyper_mcmc, autoburnin = FALSE,
+                            multivariate = FALSE)$psrf[, 1]
+  data.frame(
+    Parameter = param_names,
+    ESS = round(coda::effectiveSize(hyper_mcmc)),
+    Out_of = coda::niter(hyper_mcmc) * coda::nchain(hyper_mcmc),
+    Rhat = round(rhat, 3),
+    row.names = NULL
+  )
+}
+
+# R-hat recomputed on the first n post burn-in draws of every chain, for
+# growing n: it should decrease to 1 and stay there (dashed: 1.01, the
+# threshold of Vehtari et al., 2021)
+plot_gelman_rubin <- function(res, n_points = 50L) {
+  hyper_mcmc <- get_hyper_mcmc(res)
+  n_iter <- coda::niter(hyper_mcmc)
+  ends <- unique(round(seq(50, n_iter, length.out = n_points)))
+
+  rhat_df <- do.call(rbind, lapply(ends, function(n) {
+    psrf <- coda::gelman.diag(window(hyper_mcmc, end = n), autoburnin = FALSE,
+                              multivariate = FALSE)$psrf
+    data.frame(iteration = num_burn_in + n, parameter = rownames(psrf),
+               rhat = psrf[, 1])
+  }))
+  rhat_df$parameter <- factor(rhat_df$parameter,
+                              levels = coda::varnames(hyper_mcmc))
+
+  p <- ggplot(rhat_df, aes(x = iteration, y = rhat)) +
+    geom_hline(yintercept = 1, colour = "grey40") +
+    geom_hline(yintercept = 1.01, linetype = "dashed", colour = "steelblue") +
+    geom_line(linewidth = 0.5) +
+    geom_point(size = 0.8) +
+    facet_wrap(~parameter, ncol = 3, scales = "free_y") +
+    labs(
+      title = "Gelman-Rubin R-hat as the chains grow (post burn-in)",
+      subtitle = "Should decrease to 1 and stay there | dashed blue: 1.01",
+      x = "Last iteration used", y = "R-hat"
+    ) +
+    diag_theme()
+  print(p)
+  invisible(p)
+}
+
+# Posterior estimates of the hyperparameters (chains pooled) next to the
+# reference values, with the range sqrt(8) / kappa and the anisotropy ratio
+# exp(|v|). For misspecified data the reference only shows where the model
+# would settle if the data followed it.
+summarize_hyperparameters <- function(res) {
+  draws <- do.call(rbind, res$hyper)
+  summ_vec <- function(x, reference) {
+    q <- quantile(x, c(0.025, 0.5, 0.975))
+    c(Reference = reference, Mean = mean(x), `2.5%` = q[[1]],
+      Median = q[[2]], `97.5%` = q[[3]])
+  }
+  kappa <- draws[, "kappa"]
+  v_norm <- sqrt(draws[, "v1"]^2 + draws[, "v2"]^2)
+  true_v_norm <- sqrt(truth$v1^2 + truth$v2^2)
+  round(rbind(
+    "sigma^2_e" = summ_vec(draws[, "sigma^2_e"], truth$sigma_e^2),
+    "kappa" = summ_vec(kappa, truth$kappa),
+    "sigma_beta" = summ_vec(draws[, "sigma_beta"], truth$sigma_beta),
+    "v1" = summ_vec(draws[, "v1"], truth$v1),
+    "v2" = summ_vec(draws[, "v2"], truth$v2),
+    "range sqrt(8)/kappa" = summ_vec(sqrt(8) / kappa, sqrt(8) / truth$kappa),
+    "aniso ratio exp(|v|)" = summ_vec(exp(v_norm), exp(true_v_norm))
+  ), 4)
+}
+
+# Run summary, trace plots and estimates of the hyperparameters. With
+# full = TRUE also the autocorrelations, ESS and R-hat, the Gelman-Rubin plot
+# and the posterior correlations of the hyperparameters.
+show_sampler <- function(run, full = FALSE) {
+  res <- run$res
+  cat("\n=== MCMC RUN SUMMARY ===\n")
+  cat(sprintf("Elapsed Time: %.2f s\n", run$elapsed))
+  cat(sprintf(
+    "Acceptance Rate (post burn-in), by chain: %s\n\n",
+    paste(sprintf("%.1f%%", res$acceptance_rate * 100), collapse = " | ")
+  ))
+
+  plot_mcmc_traces(res)
+
+  if (full) {
+    ess_tab <- plot_mcmc_acf_ess(res)
+    cat("=== EFFECTIVE SAMPLE SIZE AND R-HAT (POST BURN-IN, ALL CHAINS) ===\n")
+    print(ess_tab, row.names = FALSE)
+    cat("\n")
+    plot_gelman_rubin(res)
+    cat("=== POSTERIOR CORRELATIONS ===\n")
+    print(round(cor(as.matrix(get_hyper_mcmc(res))), 2))
+    cat("\n")
+  }
+
+  cat("=== POSTERIOR ESTIMATES VS REFERENCE VALUES ===\n")
+  cat("(reference = true value when the data follow the model)\n")
+  print(summarize_hyperparameters(res))
+  invisible(NULL)
+}
+
+# ---- Field reconstruction ------------------------------------------------------
+
+# Accuracy of the posterior mean anomaly at the observation locations, against
+# the true noise-free anomaly, next to a naive baseline (each year minus the
+# location's average over the years). Optionally plots both against the truth.
+evaluate_field_accuracy <- function(res, sim_data, anomaly, plot_results = TRUE) {
+  metrics <- function(est, truth) {
+    err <- est - truth
+    c(sqrt(mean(err^2)), mean(abs(err)), cor(as.vector(est), as.vector(truth)))
+  }
+  Y_mat <- as.matrix(sim_data$y_mat)
+  true_obs <- as.matrix(sim_data$Phi %*% get_true_anomaly(sim_data))
+  est_obs <- as.matrix(sim_data$Phi %*% anomaly$mean)
+  naive_obs <- Y_mat - rowMeans(Y_mat)
+
+  if (plot_results) {
+    # At most 20000 points per panel, chosen deterministically
+    n_obs <- length(true_obs)
+    keep <- unique(round(seq(1, n_obs, length.out = min(n_obs, 20000L))))
+    scatter_df <- rbind(
+      data.frame(method = "Model (posterior mean)", truth = true_obs[keep],
+                 estimate = est_obs[keep]),
+      data.frame(method = "Naive baseline", truth = true_obs[keep],
+                 estimate = naive_obs[keep])
+    )
+    lim <- range(scatter_df$truth, scatter_df$estimate)
+    p <- ggplot(scatter_df, aes(x = truth, y = estimate)) +
+      geom_point(alpha = 0.15, size = 0.4) +
+      geom_abline(slope = 1, intercept = 0, colour = "firebrick",
+                  linewidth = 0.8) +
+      facet_wrap(~method, ncol = 2) +
+      coord_equal(xlim = lim, ylim = lim) +
+      labs(title = "Anomaly at the observation locations",
+           subtitle = "Red: estimate = truth", x = "True anomaly",
+           y = "Estimate") +
+      diag_theme()
+    print(p)
+  }
+
+  data.frame(
+    Metric = c("RMSE", "MAE", "Correlation with truth"),
+    Model_obs = round(metrics(est_obs, true_obs), 4),
+    Naive_obs = round(metrics(naive_obs, true_obs), 4)
+  )
+}
+
+# Scatter plot and accuracy table of the anomaly, and RMSE of the posterior
+# mean of mu at the vertices with data
+show_field_recovery <- function(run) {
+  field_tab <- evaluate_field_accuracy(run$res, run$sim_data, run$anomaly)
+  cat("=== ANOMALY FIELD RECONSTRUCTION ACCURACY ===\n")
+  print(field_tab, row.names = FALSE)
+  d <- run$q$has_data
+  cat(sprintf("\nRMSE of posterior mean of mu (vertices with data): %.4f\n",
+              sqrt(mean(run$q$mu$error[d]^2))))
+  invisible(field_tab)
+}
+
+# Regular grid over the area of the observations, and the P1 finite element
+# projection of the vertex values onto it (as in plot_spde_field())
+make_map_grid <- function(sim_data, resolution = 150L) {
+  area <- if (is.null(sim_data$locs)) mesh$loc else as.matrix(sim_data$locs)
+  grid <- expand.grid(
+    x = seq(min(area[, 1]), max(area[, 1]), length.out = resolution),
+    y = seq(min(area[, 2]), max(area[, 2]), length.out = resolution)
+  )
+  A <- fmesher::fm_basis(mesh, loc = as.matrix(grid))
+  inside <- Matrix::rowSums(A) > 0
+  list(grid = grid[inside, ], A = A[inside, , drop = FALSE])
+}
+
+on_map_grid <- function(map_grid, values) {
+  as.vector(map_grid$A %*% values)
+}
+
+map_panel <- function(map_grid, values, title, fill_scale) {
+  df <- map_grid$grid
+  df$value <- on_map_grid(map_grid, values)
+  ggplot(df, aes(x = x, y = y, fill = value)) +
+    geom_raster() +
+    coord_equal(expand = FALSE) +
+    fill_scale +
+    labs(title = title, x = NULL, y = NULL) +
+    diag_theme(base_size = 10) +
+    theme(
+      legend.position = "right",
+      legend.key.width = unit(0.3, "cm"),
+      legend.key.height = unit(0.55, "cm"),
+      legend.title = element_text(size = 9),
+      legend.text = element_text(size = 8),
+      plot.margin = margin(2, 4, 2, 4),
+      panel.grid = element_blank()
+    )
+}
+
+anomaly_scale <- function(limits) {
+  scale_fill_distiller(palette = "Spectral", direction = -1, limits = limits,
+                       name = "Anomaly")
+}
+
+error_scale <- function(err_max) {
+  scale_fill_distiller(palette = "RdBu", direction = -1,
+                       limits = c(-err_max, err_max), name = "Error")
+}
+
+# 2x2 maps of one year: true anomaly and posterior mean (one shared colour
+# scale), posterior sd and error (one scale each)
+plot_year_maps <- function(run, year = 1L) {
+  map_grid <- make_map_grid(run$sim_data)
+  true_vert <- get_true_anomaly(run$sim_data)[, year]
+  post_mean <- run$anomaly$mean[, year]
+  err <- post_mean - true_vert
+  shared_lim <- range(on_map_grid(map_grid, true_vert),
+                      on_map_grid(map_grid, post_mean))
+  err_max <- max(abs(on_map_grid(map_grid, err)))
+
+  p_true <- map_panel(map_grid, true_vert, "True anomaly",
+                      anomaly_scale(shared_lim))
+  p_mean <- map_panel(map_grid, post_mean, "Posterior mean",
+                      anomaly_scale(shared_lim))
+  p_sd <- map_panel(
+    map_grid, run$anomaly$sd[, year], "Posterior sd",
+    scale_fill_viridis_c(option = "magma", direction = -1, name = "sd")
+  )
+  p_err <- map_panel(map_grid, err, "Error (mean - truth)", error_scale(err_max))
+
+  top_row <- wrap_plots(p_true, p_mean, ncol = 2, guides = "collect")
+  bottom_row <- wrap_plots(p_sd, p_err, ncol = 2)
+  p <- wrap_plots(top_row, bottom_row, ncol = 1) +
+    plot_annotation(
+      title = sprintf("Anomaly field, year %d", year),
+      theme = theme(plot.title = element_text(face = "bold", size = 13))
+    )
+  print(p)
+  invisible(p)
+}
+
+# True anomaly and posterior mean of one year for a control and its test, all
+# four maps on one colour scale
+plot_pair_maps <- function(run, control, year = 1L) {
+  map_grid <- make_map_grid(run$sim_data)
+  fields <- list(
+    get_true_anomaly(control$sim_data)[, year], control$anomaly$mean[, year],
+    get_true_anomaly(run$sim_data)[, year], run$anomaly$mean[, year]
+  )
+  titles <- paste0(rep(c(control$short, run$short), each = 2), "\n",
+                   c("truth", "posterior mean"))
+  shared_lim <- range(unlist(lapply(fields, on_map_grid, map_grid = map_grid)))
+  panels <- Map(function(values, title) {
+    map_panel(map_grid, values, title, anomaly_scale(shared_lim))
+  }, fields, titles)
+  p <- wrap_plots(panels, ncol = 2, guides = "collect") +
+    plot_annotation(
+      title = sprintf("Anomaly field, year %d", year),
+      subtitle = "Same colour scale in all four maps",
+      theme = theme(plot.title = element_text(face = "bold", size = 13))
+    )
+  print(p)
+  invisible(p)
+}
+
+# ---- Targeted checks -----------------------------------------------------------
+
+# Year dependence: error of the posterior mean of mu in the control and in the
+# test, on the same colour scale
+plot_mu_error_maps <- function(run, control) {
+  map_grid <- make_map_grid(run$sim_data)
+  errors <- list(control$q$mu$error, run$q$mu$error)
+  err_max <- max(abs(unlist(lapply(errors, on_map_grid, map_grid = map_grid))))
+  p <- wrap_plots(
+    map_panel(map_grid, errors[[1]], control$short, error_scale(err_max)),
+    map_panel(map_grid, errors[[2]], run$short, error_scale(err_max)),
+    ncol = 2, guides = "collect"
+  ) +
+    plot_annotation(
+      title = "Error of the posterior mean of mu (estimate - truth)",
+      subtitle = "Same colour scale in both maps",
+      theme = theme(plot.title = element_text(face = "bold", size = 13))
+    )
+  print(p)
+  invisible(p)
+}
+
+# Year dependence: actual error and claimed uncertainty of mu, and the same
+# ratio for the period anomaly, at the vertices with data
+print_calibration <- function(run, control) {
+  tab <- do.call(rbind, lapply(list(control, run), function(r) {
+    d <- r$q$has_data
+    data.frame(
+      Scenario = r$short,
+      RMSE_mu = sqrt(mean(r$q$mu$error[d]^2)),
+      Post_sd_mu = sqrt(mean(r$q$mu$sd[d]^2)),
+      Ratio_mu = calibration_ratio(r$q$mu$error[d], r$q$mu$sd[d]),
+      Ratio_period = calibration_ratio(r$q$period$error[d, ],
+                                       r$q$period$sd[d, ])
+    )
+  }))
+  tab[-1] <- round(tab[-1], 3)
+  cat("=== ACTUAL ERROR VS CLAIMED UNCERTAINTY (VERTICES WITH DATA) ===\n")
+  cat("(Ratio = RMSE / posterior sd: about 1 when the uncertainty is honest)\n")
+  print(tab, row.names = FALSE)
+  invisible(tab)
+}
+
+# Lag-1 correlation across the years of each row of a V x M matrix
+lag1_correlation <- function(a) {
+  a <- a - rowMeans(a)
+  rowSums(a[, -1, drop = FALSE] * a[, -ncol(a), drop = FALSE]) / rowSums(a^2)
+}
+
+# Year dependence (detection): correlation between consecutive years of the
+# estimated anomalies, one value per vertex with data, control and test
+plot_year_correlation <- function(run, control) {
+  df <- do.call(rbind, lapply(list(control, run), function(r) {
+    d <- r$q$has_data
+    data.frame(scenario = r$short, r1 = lag1_correlation(r$anomaly$mean[d, ]))
+  }))
+  df$scenario <- factor(df$scenario, levels = c(control$short, run$short))
+  avg <- stats::aggregate(r1 ~ scenario, data = df, FUN = mean)
+  colours <- pair_colours(control, run)
+
+  p <- ggplot(df, aes(x = r1, fill = scenario)) +
+    geom_histogram(binwidth = 0.04, position = "identity", alpha = 0.55) +
+    geom_vline(xintercept = 0, colour = "black") +
+    geom_vline(data = avg, aes(xintercept = r1, colour = scenario),
+               linetype = "dashed", linewidth = 0.8, show.legend = FALSE) +
+    scale_fill_manual(values = colours) +
+    scale_colour_manual(values = colours) +
+    labs(
+      title = "Correlation between consecutive years of the estimated anomalies",
+      subtitle = sprintf(
+        "One value per vertex with data | dashed: average (%s: %.2f, %s: %.2f)",
+        avg$scenario[1], avg$r1[1], avg$scenario[2], avg$r1[2]
+      ),
+      x = "Correlation between year t and year t + 1", y = "Vertices",
+      fill = NULL
+    ) +
+    diag_theme() +
+    theme(legend.position = "bottom")
+  print(p)
+  invisible(p)
+}
+
+# Heteroscedastic noise: coverage (%) of the 90% intervals of the period
+# anomaly in vertical strips of the domain, for the control and the test
+print_period_coverage_by_strip <- function(run, control, n_strips = 5L) {
+  coverage_row <- function(r) {
+    res <- r$res
+    true_period <- r$sim_data$beta_mat - rowMeans(r$sim_data$beta_mat)
+    beta_bar <- apply(res$beta_samples, c(1, 3), mean) # per draw, mean of years
+    hit <- sapply(seq_len(ncol(true_period)), function(t) {
+      q <- apply(res$beta_samples[, t, ] - beta_bar, 1, quantile,
+                 probs = c(0.05, 0.95), names = FALSE)
+      true_period[, t] >= q[1, ] & true_period[, t] <= q[2, ]
+    })
+    vertices <- which(r$q$has_data)
+    strip <- x_strip(mesh$loc[vertices, 1], n_strips)
+    round(100 * tapply(vertices, strip, function(i) mean(hit[i, ])), 1)
+  }
+  tab <- rbind(coverage_row(control), coverage_row(run))
+  breaks <- seq(0, dom_length, length.out = n_strips + 1L)
+  colnames(tab) <- sprintf("x %g-%g", utils::head(breaks, -1),
+                           utils::tail(breaks, -1))
+  rownames(tab) <- c(control$short, run$short)
+  cat("=== COVERAGE OF THE PERIOD ANOMALY (%) IN VERTICAL STRIPS ===\n")
+  cat("(target about 88%; below: intervals too narrow, above: too wide)\n")
+  print(formatC(tab, format = "f", digits = 1), quote = FALSE, right = TRUE)
+  invisible(tab)
+}
+```
+
+## Running one scenario
+
+`run_scenario()` generates the data, runs the sampler, rebuilds the anomaly
+draws, and returns what the sections below need: the draws, the data, posterior
+summaries, and one row for the comparison at the end. Each section then shows:
+
+* for every scenario, the run summary, the trace plots and the estimates of the
+  hyperparameters (`show_sampler()`). Only the control also gets the
+  autocorrelations, effective sample sizes, Gelman-Rubin plot and posterior
+  correlations (`full = TRUE`), which check the sampler rather than the effect
+  of a broken assumption; the convergence of the other runs is still checked by
+  the trace plots and by the $\hat R$ column of the final table;
+* maps of year 1 where they show something: the full set for the control, and
+  the field next to its control's for the smoothness and non-stationary tests;
+* checks aimed at the assumption a test breaks, next to its control: for year
+  dependence, what it does to $\mu$, and whether it can be detected from the
+  fitted model alone, without the truth, so that the same check can be run on
+  the real data; for heteroscedastic noise, the coverage of the period anomaly
+  across the domain.
+
+Besides the diagnostics, the row holds the coverage of the 90% credible
+intervals: the share of (vertex, year) pairs whose interval contains the truth,
+at the vertices with data. It is computed for the anomaly relative to the true
+$\mu$ (the model's definition, also for the left and right halves of the
+domain), for the anomaly relative to the average of the 25 years (the usual
+definition in climate science), and for $\mu$. For correctly specified data it
+should be close to 88%, not 90%. The interval goes from the 5% to the 95%
+quantile of only $n = 105$ draws (35 per chain), and such sample quantiles fall,
+on average, slightly inside the true ones: with R's default `quantile()`, a
+perfectly calibrated interval covers on average $0.90\,(n-1)/(n+1) \approx 88.3\%$
+of the cases.
+
+```{r run-scenario}
+coverage_90 <- function(res, sim_data) {
+  probs <- c(0.05, 0.95)
+  covered <- function(draws, truth) {
+    q <- apply(draws, 1, quantile, probs = probs, names = FALSE)
+    truth >= q[1, ] & truth <= q[2, ]
+  }
+  has_data <- Matrix::colSums(sim_data$Phi) > 0
+  left <- mesh$loc[, 1] < dom_length / 2
+
+  true_an <- sim_data$beta_mat - sim_data$mu_true
+  true_period <- true_an - rowMeans(true_an)
+  beta_bar <- apply(res$beta_samples, c(1, 3), mean) # per draw, mean over years
+
+  hit <- sapply(seq_len(M), function(t) {
+    covered(res$beta_samples[, t, ] - res$mu_samples, true_an[, t])
+  })
+  hit_period <- sapply(seq_len(M), function(t) {
+    covered(res$beta_samples[, t, ] - beta_bar, true_period[, t])
+  })
+  hit_mu <- covered(res$mu_samples, sim_data$mu_true)
+
+  c(
+    anomaly = mean(hit[has_data, ]),
+    left = mean(hit[has_data & left, ]),
+    right = mean(hit[has_data & !left, ]),
+    period = mean(hit_period[has_data, ]),
+    mu = mean(hit_mu[has_data])
+  )
+}
+
+run_scenario <- function(name) {
+  sc <- scenarios[[name]]
+  sim_data <- do.call(sc$gen, modifyList(common_args, sc$extra))
+  Y_mat <- as.matrix(sim_data$y_mat)
+  Phi <- as(sim_data$Phi, "dgCMatrix")
+
+  t_start <- proc.time()
+  fit <- .run_gibbs_sampler_cpp(
+    Phi = Phi, Y = Y_mat,
+    Gx = as(matrices$K11, "dgCMatrix"),
+    Gy = as(matrices$K22, "dgCMatrix"),
+    Gxy = as(matrices$K12, "dgCMatrix"),
+    C = as.numeric(Matrix::diag(matrices$C)),
+    num_iters = num_iterations, num_burn_in = num_burn_in
+  )
+  elapsed <- (proc.time() - t_start)[["elapsed"]]
+
+  res <- cpp_fit_to_diagnostics(fit, Y_mat = Y_mat, Phi = Phi,
+                                matrices = matrices, num_burn_in = num_burn_in)
+  run <- list(name = name, short = sc$short, res = res, sim_data = sim_data,
+              elapsed = elapsed, anomaly = summarize_anomaly(res))
+  run$q <- posterior_quantities(run)
+
+  rhat <- coda::gelman.diag(get_hyper_mcmc(res), autoburnin = FALSE,
+                            multivariate = FALSE)$psrf[, 1]
+  cov90 <- coverage_90(res, sim_data)
+  accuracy <- evaluate_field_accuracy(res, sim_data, run$anomaly,
+                                      plot_results = FALSE)
+  draws <- do.call(rbind, res$hyper)
+  run$row <- data.frame(
+    scenario = name,
+    coverage = cov90[["anomaly"]],
+    coverage_left = cov90[["left"]],
+    coverage_right = cov90[["right"]],
+    coverage_period = cov90[["period"]],
+    coverage_mu = cov90[["mu"]],
+    rmse_model = accuracy$Model_obs[1],
+    rmse_naive = accuracy$Naive_obs[1],
+    sigma2_e = mean(draws[, "sigma^2_e"]),
+    kappa = mean(draws[, "kappa"]),
+    sigma_beta = mean(draws[, "sigma_beta"]),
+    max_rhat = max(rhat)
+  )
+  run
+}
+runs <- list()
+```
+
+# Control
+
+The data follow every assumption of the model: this is the reference for the
+year dependence, non-stationary and heteroscedastic tests, and the only scenario
+with the full sampler diagnostics. The chains should agree, the estimates should
+be close to the true values, and the coverage close to 88% (see above).
+
+```{r control, fig.height = 6}
+runs$control <- run_scenario("control")
+show_sampler(runs$control, full = TRUE)
+```
+
+How well the model recovers the field: the posterior mean of the anomaly against
+the truth at the observation locations, next to a naive baseline (each year
+minus the location's average over the years), and the maps of year 1.
+
+```{r control-field, fig.height = 6}
+show_field_recovery(runs$control)
+plot_year_maps(runs$control)
+```
+
+# Control for the smoothness test
+
+The field has the model's smoothness ($\nu = 1$) but is drawn from the exact
+continuous Matern covariance rather than from the mesh-based SPDE field. Any
+difference from the first control measures this approximation, not a broken
+assumption.
+
+```{r matern-nu1, fig.height = 6}
+runs$matern_nu1 <- run_scenario("matern_nu1")
+show_sampler(runs$matern_nu1)
+```
+
+# Smoothness: Matern, $\nu = 0.5$
+
+The field is rougher than the model can represent. The model cannot change $\nu$,
+so $\kappa$ and $\sigma_\beta$ are expected to move to compromise values: under
+misspecification the posterior concentrates on the closest model the family can
+offer, not on the true values (Kleijn & van der Vaart, 2012). What matters is
+whether the maps and their uncertainty stay as good as in the Matern control. The
+maps of year 1 put the field next to the Matern control's, which is built from
+the same random numbers.
+
+```{r matern-nu05, fig.height = 6}
+runs$matern_nu05 <- run_scenario("matern_nu05")
+show_sampler(runs$matern_nu05)
+plot_pair_maps(runs$matern_nu05, runs$matern_nu1)
+```
+
+Both fields share the same large-scale pattern; the rougher one has more small
+patches, and the posterior mean follows it as closely as in the control. No other
+check is added for this test: its only effect is on $\kappa$ (estimates above),
+and Tables 1 and 2 show that the accuracy and the coverage stay as in its
+control. The usual check aimed at smoothness, the empirical variogram of the
+estimated anomalies at short distances, is left out: with anisotropy it is
+fiddly, and it would not change the conclusion.
+
+# Year dependence: AR(1), $\rho = 0.6$
+
+Each year has exactly the distribution the model assumes, but consecutive years
+are correlated. In plain words: $\mu$ is the "normal" value at each place, and
+the model estimates it by averaging the 25 years. If the years are independent,
+that average is fairly precise. If a warm year tends to be followed by another
+warm year, the 25 years carry about as much information as 7 independent ones
+(see the Conclusions): the average is less precise, but the model still assumes
+25 independent years, so it claims more precision than it has. Since every
+anomaly is "that year minus $\mu$", the same error of $\mu$ enters every year:
+the place to look is $\mu$, not a single year.
+
+```{r ar1, fig.height = 6}
+runs$ar1_06 <- run_scenario("ar1_06")
+show_sampler(runs$ar1_06)
+```
+
+**What it does.** The maps show the error of the posterior mean of $\mu$ in the
+control and in this test, on the same colour scale. The table compares the size
+of this error (RMSE) with the uncertainty the model claims (posterior sd): their
+ratio is about 1 when the uncertainty is honest, and above 1 when the model is
+overconfident. In the control it is somewhat below 1, because the error of $\mu$
+comes from a single realization of a smooth field and fluctuates; what matters
+is how much it grows here. The last column gives the same ratio for the period
+anomaly, which does not involve $\mu$.
+
+```{r ar1-consequence, fig.height = 3.6}
+plot_mu_error_maps(runs$ar1_06, runs$control)
+print_calibration(runs$ar1_06, runs$control)
+```
+
+**How to detect it.** On real data the true $\mu$ is unknown, but if consecutive
+years are independent, the estimated anomalies of consecutive years should be
+uncorrelated. The histogram shows this correlation at every vertex with data. In
+the control it is centred just below 0, as expected when the 25 anomalies of a
+vertex are measured from their own average; with correlated years it is clearly
+positive.
+
+```{r ar1-detect, fig.height = 4}
+plot_year_correlation(runs$ar1_06, runs$control)
+```
+
+# Non-stationary variance: $\sigma_\beta$ growing $\times 3$
+
+The anomalies vary three times more at the right edge than at the left edge,
+while the model estimates a single $\sigma_\beta$. The maps of year 1 put the
+field next to the control's, which is built from the same random numbers: the
+pattern is the same, weaker on the left and stronger on the right, and the
+posterior mean follows it.
+
+```{r nonstat, fig.height = 6}
+runs$nonstat_3 <- run_scenario("nonstat_3")
+show_sampler(runs$nonstat_3)
+plot_pair_maps(runs$nonstat_3, runs$control)
+```
+
+# Heteroscedastic noise: $\sigma_\varepsilon$ growing $\times 5$
+
+The observations are five times noisier at the right edge than at the left edge,
+while the model estimates a single $\sigma^2_\varepsilon$. Look at its estimate,
+which should settle near the average noise variance over the grid. The noise does
+not show in maps of the field, so this test has no maps.
+
+```{r hetero, fig.height = 6}
+runs$hetero_5 <- run_scenario("hetero_5")
+show_sampler(runs$hetero_5)
+```
+
+With one noise level for the whole domain, the model trusts the data on the
+left less than it should, and the data on the right more than it should. This
+shows in the period anomaly, whose uncertainty comes mostly from the noise. The
+table cuts the domain into five vertical strips and gives the coverage of the
+period anomaly in each, for the control and for this test: the same measure as
+Table 1, split by strip.
+
+```{r hetero-strips}
+print_period_coverage_by_strip(runs$hetero_5, runs$control)
+```
+
+In the control the coverage is on target in every strip. Here it is too high on
+the left (intervals too wide) and too low on the right (intervals too narrow);
+the overall coverage of the period anomaly in Table 1 looks fine only because
+the two sides compensate.
+
+# Comparison of the scenarios
+
+Table 1 gives, for each scenario, the coverage of the 90% credible intervals: the
+percentage of cases whose interval contains the true value. A case is a
+(vertex, year) pair for the anomalies and a vertex for $\mu$, always at the
+vertices with data. The columns:
+
+* **Compared with**: the control the row should be compared with: the first
+  control for year dependence, non-stationary variance and heteroscedastic
+  noise, the Matern control for the smoothness test ("-" for the two controls).
+* **Anomaly vs mu**: the anomaly as the model defines it,
+  $\tilde\beta_t = \beta_t - \mu$, with the true $\mu$.
+* **Left half** and **Right half**: the same, for the vertices with $x < 5$ and
+  with $x \geq 5$. In two of the tests a variance grows from left to right, so a
+  problem would show as a difference between the halves.
+* **Period anomaly**: the anomaly relative to the average of the 25 years,
+  $\beta_t - \bar\beta$ with $\bar\beta = \frac{1}{M}\sum_{s=1}^{M} \beta_s$, the
+  usual definition in climate science. It does not involve $\mu$.
+* **mu**: the long-term mean field.
+
+The target is about 88% (see *Running one scenario*). Below it, the intervals are
+too narrow and the model is overconfident; above it, they are too wide and the
+model is too cautious. Each row should be read against its control, which uses
+the same random numbers. Every number comes from a single run, and nearby cases
+are correlated, so differences of a few points can be chance: the Matern control,
+where nothing differs between left and right, already shows a 6-point gap between
+the halves. Larger differences, or differences in the direction the broken
+assumption predicts, point to a real effect.
+
+```{r comparison-coverage}
+summary_table <- do.call(rbind, lapply(runs, `[[`, "row"))
+labels <- vapply(scenarios[summary_table$scenario], `[[`, "", "label")
+controls <- vapply(scenarios[summary_table$scenario], `[[`, "", "control")
+pct <- function(x) sprintf("%.1f", 100 * x)
+
+knitr::kable(
+  data.frame(
+    Scenario = labels,
+    `Compared with` = controls,
+    `Anomaly vs mu` = pct(summary_table$coverage),
+    `Left half` = pct(summary_table$coverage_left),
+    `Right half` = pct(summary_table$coverage_right),
+    `Period anomaly` = pct(summary_table$coverage_period),
+    mu = pct(summary_table$coverage_mu),
+    check.names = FALSE
+  ),
+  row.names = FALSE,
+  caption = "Coverage of the 90% credible intervals (%), vertices with data."
+)
+```
+
+Table 2 puts the accuracy of the anomaly maps next to the hyperparameter
+estimates. When an assumption is broken, the hyperparameters are expected to move
+to compromise values (see the smoothness test), so their distance from the true
+values is not an error of the sampler.
+
+```{r comparison-estimates}
+knitr::kable(
+  data.frame(
+    Scenario = labels,
+    `RMSE model` = sprintf("%.3f", summary_table$rmse_model),
+    `RMSE naive` = sprintf("%.3f", summary_table$rmse_naive),
+    sigma2_e = sprintf("%.4f", summary_table$sigma2_e),
+    kappa = sprintf("%.2f", summary_table$kappa),
+    sigma_beta = sprintf("%.2f", summary_table$sigma_beta),
+    `Max R-hat` = sprintf("%.3f", summary_table$max_rhat),
+    check.names = FALSE
+  ),
+  row.names = FALSE,
+  caption = paste(
+    "RMSE of the anomaly at the observation locations (model and naive",
+    "baseline), posterior means of the hyperparameters, and largest R-hat of",
+    "the hyperparameters (below 1.01: the chains agree; Vehtari et al., 2021).",
+    "True values: sigma2_e = 0.0625, kappa = 1.8, sigma_beta = 1."
+  )
+)
+```
+
+# Conclusions
+
+**The sampler works when the model is right.** In the control the three chains
+agree (largest $\hat R$ 1.008), the 95% interval of every hyperparameter contains
+its true value, the coverage is on target, and the error of the anomaly maps is
+about half that of the naive baseline (RMSE 0.161 against 0.288). The other runs
+converged as well: the heteroscedastic run is at the 1.01 threshold and the
+non-stationary run marginally above it ($\hat R$ = 1.013), but their trace plots
+show well-mixed chains.
+
+**The broken assumptions barely affect the maps.** The RMSE of the anomaly stays
+within about 0.01 of the control in every test except year dependence, where the
+error of $\mu$ enters every year (see below). The hyperparameters move to
+compromise values instead (Kleijn & van der Vaart, 2012): the single
+$\sigma^2_\varepsilon$ becomes the average noise variance over the grid (0.0934,
+against 0.0932 computed from the generator), the single $\sigma_\beta$ roughly
+the average variability (1.14, against a root mean square of 1.10), and with the
+rougher field $\kappa$ rises from 1.62 to 2.31, as the model imitates the
+roughness with a shorter range. With 10,000 observations per year every part of
+the field is pinned down by many observations, so the maps follow the data even
+where the model's assumptions are wrong; with sparse or gappy data the
+assumptions may matter more.
+
+**What they do affect is the uncertainty**, in three of the four tests:
+
+* *Year dependence.* For an AR(1) sequence, the average of $M$ years has
+  $1 + 2\sum_{k=1}^{M-1}(1 - k/M)\,\rho^k$ times the variance it would have with
+  independent years: with $M = 25$ and $\rho = 0.6$, 3.7 times, so the 25 years
+  carry about as much information about $\mu$ as 7 independent ones. The error of
+  $\mu$ grows accordingly (RMSE from 0.20 to 0.36, against the
+  $0.20 \times \sqrt{3.7} \approx 0.38$ this predicts), which no method could
+  avoid with these data. But the model does not know it: its claimed uncertainty
+  stays the same, so the ratio between actual error and claimed uncertainty grows
+  from 0.82 to 1.55, by the factor $\sqrt{3.7} \approx 1.9$ the theory predicts,
+  and the coverage of $\mu$ falls to 61% (about 60% predicted). The anomaly
+  relative to $\mu$ inherits the problem (65%); the period anomaly does not
+  (88.9%), because the error of $\mu$ cancels when the average of the years is
+  subtracted.
+* *Non-stationary variance.* The uncertainty of $\mu$ is set by the single
+  $\sigma_\beta$, so it is too wide on the left, where the field varies less, and
+  too narrow on the right, where it varies more: in Table 1 the anomaly relative
+  to $\mu$ is covered 97.2% of the time in the left half and 88.1% in the right
+  half, against 90.8% and 92.5% in the control. The period anomaly changes
+  little (88.8%).
+* *Heteroscedastic noise.* The uncertainty of the period anomaly is set by the
+  single $\sigma^2_\varepsilon$: too wide where the data are less noisy, too
+  narrow where they are noisier. Its coverage goes from 99% in the leftmost strip
+  of the domain to 72% in the rightmost, while its overall coverage (89.1%) looks
+  fine because the two sides compensate.
+* *Smoothness.* Nothing beyond the compromise value of $\kappa$: coverage and
+  accuracy stay as in its control.
+
+**Year dependence can be detected on real data.** The correlation between
+consecutive years of the estimated anomalies needs no truth, and it separates
+the two cases clearly: on average $-0.02$ in the control, 0.46 with correlated
+years. For the other two problems, the analogous check would compare how much
+the estimated anomalies, or the residuals, vary across the domain. Each problem
+points to its own extension of the model: dependence between years, a spatially
+varying $\sigma_\beta$, or a spatially varying noise variance.
+
+**In practice**, the period anomaly is the most robust quantity: unaffected by
+year dependence and smoothness, little affected by non-stationary variance, and
+right on average under uneven noise, though too confident where the noise is
+highest. The mean field $\mu$, and the anomaly relative to it, need care when the
+years are correlated or the variability changes over the domain. Running these
+checks on the real data would tell which of these cases, if any, applies.
+
+**Two last points.** The Matern control shows that on this mesh $\kappa$ and the
+anisotropy are biased even when the smoothness is right ($\kappa$ 1.62 against
+1.8, anisotropy ratio 1.67 against 1.90), while the maps are not affected. Most
+likely the mesh is coarse compared with the range (triangle edges up to 0.65,
+range about 1.6), so these two estimates should be read as approximate. And each
+scenario was run once: the large effects go the way the theory predicts, for year
+dependence even by the predicted amount, so they are very unlikely to be chance,
+while differences of a few points could be.
+
+# References
+
+* Kleijn, B. J. K. & van der Vaart, A. W. (2012). The Bernstein--von Mises
+  theorem under misspecification. *Electronic Journal of Statistics*, 6,
+  354--381.
+* Vehtari, A., Gelman, A., Simpson, D., Carpenter, B. & Burkner, P.-C. (2021).
+  Rank-normalization, folding, and localization: an improved $\hat R$ for
+  assessing convergence of MCMC. *Bayesian Analysis*, 16, 667--718.
+
+# Appendix: helper functions
+
+```{r appendix-helpers, ref.label = "helpers", eval = FALSE}
+```

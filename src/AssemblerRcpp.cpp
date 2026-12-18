@@ -4,24 +4,30 @@
 
 #include "MatrixAssembler/SPDEAssembler.hpp"
 #include "MatrixAssembler/PlanarAssembler.hpp"
-// #include "MatrixAssembler/SphereAssembler.hpp" // Uncomment when ready
+#include "MatrixAssembler/SphericalAssembler.hpp"
 
 // [[Rcpp::export(name = ".build_spde_matrices_cpp")]]
-Rcpp::List build_spde_matrices_cpp(const Eigen::MatrixXd &V,
-                                   const Eigen::MatrixXi &F)
-{
-    // Smart pointer for zero-leak memory management
+Rcpp::List build_spde_matrices_cpp(
+    const Eigen::MatrixXd &V,
+    const Eigen::MatrixXi &F,
+    const std::string &type
+) {
     std::unique_ptr<SPDEAssembler> assembler;
 
-    // Will have a factory pattern to instantiate the correct geometry
-    assembler = std::make_unique<PlanarAssembler>(V, F);
-    // Execute the FEM heavy lifting
+    if (type == "planar") {
+        assembler = std::make_unique<PlanarAssembler>(V, F);
+    } else if (type == "spherical") {
+        assembler = std::make_unique<SphericalAssembler>(V, F);
+    } else {
+        Rcpp::stop("Unknown assembler type: '" + type + "'. Use 'planar' or 'spherical'.");
+    }
+
     assembler->assemble_matrices();
 
-    // Return the list of sparse matrices (C and K for isotropic) to R
     return Rcpp::List::create(
         Rcpp::Named("C") = assembler->get_C(),
         Rcpp::Named("K11") = assembler->get_K11(),
         Rcpp::Named("K12") = assembler->get_K12(),
-        Rcpp::Named("K22") = assembler->get_K22());
+        Rcpp::Named("K22") = assembler->get_K22()
+    );
 }

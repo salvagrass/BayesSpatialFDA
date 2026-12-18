@@ -44,7 +44,8 @@ generate_toy_data <- function(
   )
 
   # 2. SPDE precision matrix for yearly fields
-  matrices <- build_spde_matrices(mesh, manifold = "planar")
+  manifold <- if (mesh$manifold == "S2") "spherical" else "planar"
+  matrices <- build_spde_matrices(mesh, manifold = manifold)
   Q_beta <- build_precision_matrix(matrices, kappa, sigma_beta, v1, v2)
 
   # 3. Latent fields at mesh vertices (V x num_year)

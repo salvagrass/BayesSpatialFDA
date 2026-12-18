@@ -150,9 +150,14 @@ mesh_boundary_loops <- function(mesh) {
 #'   Default is `"Spatial Field"`.
 #' @param resolution Integer. Resolution of the interpolation grid
 #'   (`resolution x resolution`). Default is `100`.
+#' @param xlim,ylim Numeric length-2 vectors giving the plotting window.
+#'   Default is `c(0, 10)`.
+#' @param zlim Numeric length-2 vector for the colour-scale limits, or `NULL`
+#'   (the default) to use the range of the plotted values.
 #'
 #' @return Invisibly, a list with the pixel centres `x`, `y` and the matrix `z`
 #'   of plotted values (`NA` outside the mesh). Called for its side effect.
+#' @export
 plot_spde_field <- function(
   mesh,
   beta_vector,

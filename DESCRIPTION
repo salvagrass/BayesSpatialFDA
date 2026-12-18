@@ -5,7 +5,7 @@ Authors@R:
     person("First", "Last", , "first.last@example.com", role = c("aut", "cre"))
 Description: Implements a Gibbs sampler for Bayesian spatial functional data analysis using the SPDE approach and RcppEigen.
 License: GPL (>= 3)
-Config/roxygen2/version: 8.1.1
+Config/roxygen2/version: 8.1.2
 SystemRequirements: C++17
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -13,12 +13,13 @@ LinkingTo:
     Rcpp,
     RcppEigen,
     RcppProgress
-Imports: 
+Imports:
     Rcpp,
     RcppEigen,
     RcppProgress,
     Matrix,
-    fmesher
+    fmesher,
+    parallel
 Suggests: 
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
