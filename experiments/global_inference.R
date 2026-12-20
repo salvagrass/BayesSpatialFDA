@@ -415,4 +415,4 @@ saveRDS(
     summary_table = summary_table,
     years = as.integer(colnames(data_matrix))
   ), 
-  file = "results/gibbs_fit.rds")x
+  file = "results/gibbs_fit.rds")
