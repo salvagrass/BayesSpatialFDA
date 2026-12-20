@@ -127,7 +127,7 @@
 # Public: validate and normalize the whole `priors` list.
 # priors : named list with optional components mu / sigma2 / theta.
 # dims   : list(V = n_vertices), used to broadcast and check the mu mean length.
-# returns: list(mu = list(mean[V], var), sigma2 = list(shape, rate),
+# returns: list(mu = list(mean[V], prec[V,V]), sigma2 = list(shape, rate),
 #               theta = list(type, lambda_kappa, lambda_sigma, lambda_v, prec_v)),
 #          where the anisotropy field not used by `type` is NA.
 validate_priors <- function(priors = list(), dims) {
