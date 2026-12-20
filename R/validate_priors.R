@@ -2,8 +2,9 @@
 # prior spec (one sub-list per prior).
 #
 # Three priors feed the sampler:
-#   mu      prior on the GP mean: a mean and a variance, shared by the centered
-#           and ASIS updates (MuCenteredStep / AsisStep).
+#   mu      prior on the GP mean: a mean and a precision (a scalar used as
+#           prec * I, or a V x V symmetric matrix), shared by the centered and
+#           ASIS updates (MuCenteredStep / AsisStep).
 #   sigma2  inverse-gamma prior on the error variance (Sigma2Step): shape, rate.
 #   theta   prior on the SPDE hyperparameters (kappa, sigma_beta, v1, v2),
 #           either penalized-complexity (PCPrior) or exponential/Gaussian

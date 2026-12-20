@@ -49,9 +49,11 @@ summaries for the high-dimensional fields.}
 override it via the list form.}
 
 \item{priors}{Optional named list of model priors; any omitted component or
-field falls back to a tuned default. Components: \code{mu = list(mean, var)}
+field falls back to a tuned default. Components: \code{mu = list(mean, prec)}
 (GP-mean prior, \code{mean} a scalar broadcast over the \code{V} vertices or a
-length-\code{V} vector); \code{sigma2 = list(shape, rate)} (inverse-gamma error
+length-\code{V} vector, \code{prec} a positive scalar used as \code{prec * I} or a
+\code{V} x \code{V} symmetric precision matrix); \code{sigma2 = list(shape, rate)}
+(inverse-gamma error
 variance); and \code{theta = list(type, ...)} for the SPDE hyperparameters, with
 \code{type = "eg"} (default; \code{lambda_kappa}, \code{lambda_sigma}, \code{prec_v}) or \code{"pc"}
 (\code{lambda_kappa}, \code{lambda_v}, \code{lambda_sigma}). See \code{validate_priors()}.}
@@ -109,7 +111,7 @@ fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C,
 
 # 2. Priors: switch the SPDE-hyperparameter prior to PC
 fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-  priors = list(mu     = list(mean = 15, var = 100),
+  priors = list(mu     = list(mean = 15, prec = 0.01),
                 sigma2 = list(shape = 1, rate = 0.1),
                 theta  = list(type = "pc", lambda_kappa = 0.5,
                               lambda_v = 1, lambda_sigma = 1.2)))

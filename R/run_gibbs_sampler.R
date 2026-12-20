@@ -27,9 +27,11 @@
 #' @param thin Default thinning applied to every record entry that does not
 #'   override it via the list form.
 #' @param priors Optional named list of model priors; any omitted component or
-#'   field falls back to a tuned default. Components: `mu = list(mean, var)`
+#'   field falls back to a tuned default. Components: `mu = list(mean, prec)`
 #'   (GP-mean prior, `mean` a scalar broadcast over the `V` vertices or a
-#'   length-`V` vector); `sigma2 = list(shape, rate)` (inverse-gamma error
+#'   length-`V` vector, `prec` a positive scalar used as `prec * I` or a
+#'   `V` x `V` symmetric precision matrix); `sigma2 = list(shape, rate)`
+#'   (inverse-gamma error
 #'   variance); and `theta = list(type, ...)` for the SPDE hyperparameters, with
 #'   `type = "eg"` (default; `lambda_kappa`, `lambda_sigma`, `prec_v`) or `"pc"`
 #'   (`lambda_kappa`, `lambda_v`, `lambda_sigma`). See `validate_priors()`.
@@ -73,7 +75,7 @@
 #'
 #' # 2. Priors: switch the SPDE-hyperparameter prior to PC
 #' fit <- run_gibbs_sampler(Phi, Y, Gx, Gy, Gxy, C, 2000, 500,
-#'   priors = list(mu     = list(mean = 15, var = 100),
+#'   priors = list(mu     = list(mean = 15, prec = 0.01),
 #'                 sigma2 = list(shape = 1, rate = 0.1),
 #'                 theta  = list(type = "pc", lambda_kappa = 0.5,
 #'                               lambda_v = 1, lambda_sigma = 1.2)))
