@@ -136,67 +136,6 @@ mesh_boundary_loops <- function(mesh) {
   loops
 }
 
-
-#' Plot a Continuous SPDE Spatial Field
-#'
-#' @description Plots the piecewise-linear FEM field defined by the mesh vertex
-#'   values, with its own colour legend. The field is evaluated at the pixel
-#'   centres and clipped along the true mesh boundary using base graphics.
-#'
-#' @param mesh A mesh object created with `fmesher`.
-#' @param beta_vector Numeric vector containing values associated with the mesh
-#'   vertices (e.g., posterior mean).
-#' @param main_title Character string or `plotmath` expression for the plot title.
-#'   Default is `"Spatial Field"`.
-#' @param resolution Integer. Resolution of the interpolation grid
-#'   (`resolution x resolution`). Default is `100`.
-#' @param xlim,ylim Numeric length-2 vectors giving the plotting window.
-#'   Default is `c(0, 10)`.
-#' @param zlim Numeric length-2 vector for the colour-scale limits, or `NULL`
-#'   (the default) to use the range of the plotted values.
-#'
-#' @return Invisibly, a list with the pixel centres `x`, `y` and the matrix `z`
-#'   of plotted values (`NA` outside the mesh). Called for its side effect.
-#' @export
-plot_spde_field <- function(
-  mesh,
-  beta_vector,
-  main_title = "Spatial Field",
-  resolution = 100,
-  xlim = c(0, 10),
-  ylim = c(0, 10),
-  zlim = NULL
-) {
-  grid_coords <- expand.grid(
-    x = seq(xlim[1], xlim[2], length.out = resolution),
-    y = seq(ylim[1], ylim[2], length.out = resolution)
-  )
-
-  proj_vals <- fm_evaluate(
-    mesh,
-    loc = as.matrix(grid_coords),
-    field = beta_vector
-  )
-  z_matrix <- matrix(proj_vals, nrow = resolution, ncol = resolution)
-
-  col_palette <- hcl.colors(100, palette = "Spectral", rev = TRUE)
-
-  if (is.null(zlim)) {
-    zlim <- range(z_matrix, na.rm = TRUE)
-  }
-
-  image(
-    seq(xlim[1], xlim[2], length.out = resolution),
-    seq(ylim[1], ylim[2], length.out = resolution),
-    z_matrix,
-    col = col_palette,
-    zlim = zlim,
-    asp = 1,
-    main = main_title,
-    xlab = "X",
-    ylab = "Y"
-  )
-}
 #' Build the Anisotropic SPDE Precision Matrix
 #'
 #' @description

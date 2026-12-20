@@ -3,6 +3,5 @@
 .DS_Store
 .Rhistory
 data/
+results/
 *.RDataTmp
-
-
